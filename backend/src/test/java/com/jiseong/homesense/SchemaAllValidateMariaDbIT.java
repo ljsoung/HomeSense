@@ -70,6 +70,11 @@ class SchemaAllValidateMariaDbIT extends RedisContainerSupport {
         assertThat(columnType("notification", "sent_at")).isEqualTo("datetime/YES");
         assertThat(columnType("complex", "location_precision")).isEqualTo("varchar(12)/YES");
         assertThat(columnType("trade", "location_precision")).isEqualTo("varchar(12)/YES");
+        assertThat(columnType("notification", "mail_status")).isEqualTo("varchar(10)/NO");
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.check_constraints
+                WHERE constraint_schema = 'homesense' AND constraint_name = 'ck_notification_mail_status'""",
+                Integer.class)).isEqualTo(1);
         Integer indexes = jdbc.queryForObject("""
                 SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
                 WHERE table_schema = 'homesense' AND index_name IN (
@@ -77,8 +82,8 @@ class SchemaAllValidateMariaDbIT extends RedisContainerSupport {
                   'idx_trade_deal_date', 'idx_complex_name', 'idx_complex_region', 'idx_complex_location',
                   'idx_legal_district_region_name', 'idx_recent_view_user_viewed', 'idx_recent_view_session_viewed',
                   'idx_notification_user_read_sent', 'idx_batch_log_started_at', 'idx_batch_log_success_started',
-                  'idx_search_log_keyword_searched_at')""", Integer.class);
-        assertThat(indexes).isEqualTo(14);
+                  'idx_search_log_keyword_searched_at', 'idx_notification_mail_status_created')""", Integer.class);
+        assertThat(indexes).isEqualTo(15);
     }
 
     private String columnType(String table, String column) {

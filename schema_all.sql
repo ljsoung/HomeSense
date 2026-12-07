@@ -319,6 +319,9 @@ CREATE TABLE notification_setting (
 -- 2026-10-06 BAT-NTF-01: sent_at NOT NULL → NULL 허용(발송 완료 시각, NULL=발송 대기).
 -- 기존 DB(이 변경 전 schema_all.sql로 만든 DB)는 이 CREATE TABLE이 적용되지 않으므로, 백엔드 기동 전에
 -- backend/src/main/resources/schema/notification_sent_at_nullable.sql(재실행 안전)을 반드시 실행한다.
+-- 2026-12-07 BAT-MAIL-01: mail_status 추가(PENDING=발송 대기, SENT=발송함, SKIPPED=보내지 않기로 함, FAILED=최종 실패).
+-- 발송 대기열은 이제 sent_at IS NULL이 아니라 mail_status='PENDING'이다. sent_at은 실제로 보낸 시각으로만 쓴다.
+-- 기존 DB는 backend/src/main/resources/schema/notification_mail_status.sql(재실행 안전)을 기동 전에 실행한다.
 -- ----------------------------------------------------------------------------
 CREATE TABLE notification (
     notification_id    BIGINT UNSIGNED  NOT NULL AUTO_INCREMENT,
@@ -330,7 +333,8 @@ CREATE TABLE notification (
     legal_dong_cd       CHAR(10)         NULL,
     trade_id            BIGINT UNSIGNED  NULL,
     is_read             BOOLEAN          NOT NULL,
-    sent_at             DATETIME         NULL,      -- 발송 완료 시각, NULL=발송 대기(BAT-MAIL-01)
+    sent_at             DATETIME         NULL,      -- 이메일 발송 시각(BAT-MAIL-01), 보내지 않았으면 NULL
+    mail_status         VARCHAR(10)      NOT NULL DEFAULT 'PENDING',  -- 이메일 처리 상태(BAT-MAIL-01)
     created_at          DATETIME         NOT NULL,
     PRIMARY KEY (notification_id),
     CONSTRAINT fk_notification_user FOREIGN KEY (user_id)
@@ -341,7 +345,8 @@ CREATE TABLE notification (
         REFERENCES legal_district_code (legal_dong_cd) ON DELETE SET NULL ON UPDATE RESTRICT,
     CONSTRAINT fk_notification_trade FOREIGN KEY (trade_id)
         REFERENCES trade (trade_id) ON DELETE SET NULL ON UPDATE RESTRICT,
-    CONSTRAINT ck_notification_type CHECK (notification_type IN ('PRICE_CHANGE','NEW_TRADE'))
+    CONSTRAINT ck_notification_type CHECK (notification_type IN ('PRICE_CHANGE','NEW_TRADE')),
+    CONSTRAINT ck_notification_mail_status CHECK (mail_status IN ('PENDING','SENT','SKIPPED','FAILED'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='알림';
 
 -- ----------------------------------------------------------------------------
@@ -373,5 +378,7 @@ CREATE INDEX idx_legal_district_region_name ON legal_district_code (sido_name, s
 CREATE INDEX idx_recent_view_user_viewed ON recent_view (user_id, viewed_at);
 CREATE INDEX idx_recent_view_session_viewed ON recent_view (session_id, viewed_at);
 CREATE INDEX idx_notification_user_read_sent ON notification (user_id, is_read, sent_at);
+-- BAT-MAIL-01 발송 대기열(mail_status='PENDING' AND created_at >= 기한) 조회용(2026-12-07)
+CREATE INDEX idx_notification_mail_status_created ON notification (mail_status, created_at);
 CREATE INDEX idx_batch_log_started_at ON batch_log (started_at);
 CREATE INDEX idx_batch_log_success_started ON batch_log (success_yn, started_at);
