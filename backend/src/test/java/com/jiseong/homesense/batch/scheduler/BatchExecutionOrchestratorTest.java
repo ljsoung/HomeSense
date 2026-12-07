@@ -104,7 +104,7 @@ class BatchExecutionOrchestratorTest {
         // — 실제 파이프라인 동작(성공/에러 카운트 반영 등)은 TradeIngestionPipelineTest가 검증한다.
         lenient().when(tradeIngestionPipeline.process(any(), any(), any(), any()))
                 .thenReturn(new LoadResult(0, 0, 0, 0));
-        BatchSchedulerProperties properties = new BatchSchedulerProperties(List.of(HousingType.APT));
+        BatchSchedulerProperties properties = new BatchSchedulerProperties(List.of(HousingType.APT), 2);
         // 백오프를 0분으로 둬 재시도 큐 처리가 테스트를 분 단위로 지연시키지 않게 한다 —
         // 실제 백오프 스케줄(1,5,30분)은 RetryQueueManagerTest에서 별도로 검증한다.
         retryQueueManager = new RetryQueueManager(new RetryQueueProperties(List.of(0L, 0L, 0L), 999_999L));
@@ -116,6 +116,49 @@ class BatchExecutionOrchestratorTest {
 
     private static ApiResponseXml success(String datasetId) {
         return new ApiResponseXml(List.of(new DatasetPage(datasetId, "<response/>")));
+    }
+
+    @Test
+    void 매매는_설정한_개월_수만큼_전월세는_전월과_당월만_계약월_오름차순으로_수집한다() {
+        orchestrator = new BatchExecutionOrchestrator(legalDistrictCodeRepository, collector, datasetRegistry,
+                batchLogRepository, new BatchSchedulerProperties(List.of(HousingType.APT), 6), eventPublisher,
+                new ApiCallThrottle(), retryQueueManager, auditLogger, tradeIngestionPipeline, watchConditionEvaluator,
+                complexGeocodingService, geocodingProperties(true));
+        when(collector.collect(any(), any(), any(), any())).thenReturn(success("15126469"));
+
+        orchestrator.orchestrate(TARGET_MONTH); // 2024-03
+
+        ArgumentCaptor<DealCategory> category = ArgumentCaptor.forClass(DealCategory.class);
+        ArgumentCaptor<String> dealYmd = ArgumentCaptor.forClass(String.class);
+        verify(collector, times(8)).collect(eq(HousingType.APT), category.capture(), eq(SGG_CD), dealYmd.capture());
+        List<String> calls = new ArrayList<>();
+        for (int i = 0; i < category.getAllValues().size(); i++) {
+            calls.add(category.getAllValues().get(i) + " " + dealYmd.getAllValues().get(i));
+        }
+        assertThat(calls).containsExactly(
+                "SALE 202310", "SALE 202311", "SALE 202312", "SALE 202401",
+                "SALE 202402", "RENT 202402", "SALE 202403", "RENT 202403");
+    }
+
+    @Test
+    void 백필은_매매와_전월세_모두_지정한_계약월만_수집한다() {
+        orchestrator = new BatchExecutionOrchestrator(legalDistrictCodeRepository, collector, datasetRegistry,
+                batchLogRepository, new BatchSchedulerProperties(List.of(HousingType.APT), 6), eventPublisher,
+                new ApiCallThrottle(), retryQueueManager, auditLogger, tradeIngestionPipeline, watchConditionEvaluator,
+                complexGeocodingService, geocodingProperties(true));
+        when(collector.collect(any(), any(), any(), any())).thenReturn(success("15126469"));
+
+        orchestrator.orchestrateBackfill(List.of(SGG_CD), List.of(TARGET_MONTH));
+
+        verify(collector).collect(HousingType.APT, DealCategory.SALE, SGG_CD, "202403");
+        verify(collector).collect(HousingType.APT, DealCategory.RENT, SGG_CD, "202403");
+        verify(collector, times(2)).collect(any(), any(), any(), any());
+    }
+
+    @Test
+    void 최근_계약월은_당월을_끝으로_오름차순이다() {
+        assertThat(BatchExecutionOrchestrator.recentMonths(YearMonth.of(2026, 2), 3))
+                .containsExactly(YearMonth.of(2025, 12), YearMonth.of(2026, 1), YearMonth.of(2026, 2));
     }
 
     @Test
@@ -542,7 +585,7 @@ class BatchExecutionOrchestratorTest {
     @Test
     void 지오코딩_정기_실행을_끄면_부르지_않는다() {
         orchestrator = new BatchExecutionOrchestrator(legalDistrictCodeRepository, collector, datasetRegistry,
-                batchLogRepository, new BatchSchedulerProperties(List.of(HousingType.APT)), eventPublisher,
+                batchLogRepository, new BatchSchedulerProperties(List.of(HousingType.APT), 2), eventPublisher,
                 new ApiCallThrottle(), retryQueueManager, auditLogger, tradeIngestionPipeline, watchConditionEvaluator,
                 complexGeocodingService, geocodingProperties(false));
         when(collector.collect(any(), any(), any(), any())).thenReturn(success("15126469"));
