@@ -6,11 +6,15 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import org.springframework.context.ApplicationEventPublisher;
@@ -92,9 +96,14 @@ class BatchExecutionOrchestrator {
     private final Set<Long> touchedComplexIds = new LinkedHashSet<>();
     private final Set<String> touchedLegalDongCds = new LinkedHashSet<>();
 
+    /** 전월세가 다시 받는 계약월 수(당월 포함) — 신고 기한(계약 후 30일)을 덮는 전월+당월. */
+    static final int RENT_RECOLLECT_MONTHS = 2;
+
     /**
-     * targetMonth를 기준으로 "전월 + 당월" 2개월을 계약월 축으로 삼아 재수집한다 — 국토부 자료가
-     * 계약일 기준으로 소급 등록되는 특성(지연 신고) 때문에 당월 한 달만 보면 최근 신고분을 놓친다.
+     * targetMonth를 끝으로 하는 최근 계약월을 거래유형별로 재수집한다. 국토부 자료가 계약일 기준으로 소급 등록되는 특성(지연
+     * 신고) 때문에 당월 한 달만 보면 최근 신고분을 놓친다 — 전월세는 전월+당월. 매매는 등기일·해제 여부가 계약 후 몇 달에
+     * 걸쳐 채워지므로 {@code saleRecollectMonths}(기본 6)개월을 다시 받아 upsert로 갱신한다(CLAUDE.md "BAT-SCH-01 매매
+     * 재수집 범위" 절). 재수집은 dedup_hash가 같아 새 행을 만들지 않고 등기·해제·동 열만 갱신한다.
      */
     void orchestrate(YearMonth targetMonth) {
         // BAT-NTF-01의 "이번 런에 신규 INSERT된 거래" 기준. trade.created_at과 같은 시간 소스여야 한다 —
@@ -102,13 +111,15 @@ class BatchExecutionOrchestrator {
         LocalDateTime runStartedAt = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         LocalDate runDate = LocalDate.now(KST);
         List<String> sggCds = legalDistrictCodeRepository.findDistinctActiveSggCd();
-        List<YearMonth> targetMonths = List.of(targetMonth.minusMonths(1), targetMonth);
+        Map<DealCategory, List<YearMonth>> monthsByCategory = new EnumMap<>(DealCategory.class);
+        monthsByCategory.put(DealCategory.SALE, recentMonths(targetMonth, batchSchedulerProperties.saleRecollectMonths()));
+        monthsByCategory.put(DealCategory.RENT, recentMonths(targetMonth, RENT_RECOLLECT_MONTHS));
 
         touchedComplexIds.clear();
         touchedLegalDongCds.clear();
         boolean completed = false;
         try {
-            completed = runCombinations(sggCds, targetMonths);
+            completed = runCombinations(sggCds, monthsByCategory);
         } finally {
             // 순회가 어떤 경로로 끝나든(정상, CriticalBatchException 조기 중단, 그 밖의 예외 — 인터럽트·batch_log
             // 저장 실패 등) 그때까지 커밋된 거래는 평가한다. 이번 런에 평가하지 않으면 다음 런 시작 시각이 더 늦어
@@ -134,7 +145,11 @@ class BatchExecutionOrchestrator {
      */
     void orchestrateBackfill(List<String> sggCds, List<YearMonth> months) {
         // 백필은 BAT-NTF-01을 부르지 않는다 — 대량 소급 적재가 알림 폭주를 일으키지 않게 한다(D10).
-        boolean completed = runCombinations(sggCds, months);
+        Map<DealCategory, List<YearMonth>> monthsByCategory = new EnumMap<>(DealCategory.class);
+        for (DealCategory dealCategory : DealCategory.values()) {
+            monthsByCategory.put(dealCategory, months);
+        }
+        boolean completed = runCombinations(sggCds, monthsByCategory);
         if (completed) {
             log.info("BAT-SCH-01 백필 조합 순회 완료: 대상 코드 수={}, 대상 월 수={}", sggCds.size(), months.size());
         }
@@ -193,10 +208,13 @@ class BatchExecutionOrchestrator {
      *
      * @return 조기 중단 없이 끝까지 순회했으면 true, CriticalBatchException으로 중단됐으면 false
      */
-    private boolean runCombinations(List<String> sggCds, List<YearMonth> months) {
+    private boolean runCombinations(List<String> sggCds, Map<DealCategory, List<YearMonth>> monthsByCategory) {
         retryQueueManager.clear().forEach(this::logRetryAbandoned);
 
         List<HousingType> housingTypes = batchSchedulerProperties.housingTypes();
+        // 시군구마다 계약월 오름차순으로, 그 달을 받는 거래유형만 돈다(매매 범위가 전월세보다 길다).
+        SortedSet<YearMonth> months = new TreeSet<>();
+        monthsByCategory.values().forEach(months::addAll);
         consecutiveAbortBatchCount = 0;
 
         try {
@@ -205,7 +223,9 @@ class BatchExecutionOrchestrator {
                     String dealYmd = month.format(DEAL_YMD_FORMATTER);
                     for (HousingType housingType : housingTypes) {
                         for (DealCategory dealCategory : DealCategory.values()) {
-                            processCombination(housingType, dealCategory, sggCd, dealYmd);
+                            if (monthsByCategory.getOrDefault(dealCategory, List.of()).contains(month)) {
+                                processCombination(housingType, dealCategory, sggCd, dealYmd);
+                            }
                         }
                     }
                 }
@@ -220,6 +240,15 @@ class BatchExecutionOrchestrator {
             retryQueueManager.clear().forEach(this::logRetryAbandoned);
             return false;
         }
+    }
+
+    /** targetMonth를 끝으로 하는 최근 {@code count}개 계약월(오름차순). */
+    static List<YearMonth> recentMonths(YearMonth targetMonth, int count) {
+        List<YearMonth> months = new ArrayList<>(count);
+        for (int i = count - 1; i >= 0; i--) {
+            months.add(targetMonth.minusMonths(i));
+        }
+        return months;
     }
 
     /**
