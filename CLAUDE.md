@@ -1221,6 +1221,7 @@ SCR-DTL-01(단지 상세) 프론트 착수 전 선행 작업이다. 확인에 �
 - 4.9절 BAT-NTF-01: 시그니처 `evaluateAfterLoad(NotificationTriggerContext)`, 처리 로직 D2~D7(아래 "BAT-NTF-01 구현 결정 사항")(2026-10-06).
 - 4.10절 BAT-MAIL-01: "발송 큐 전달" → `mail_status='PENDING'` DB 대기열 인계, 회원별 한 통, 발송 시점 설정으로 `email_alert_yn` 확인, 발송 기한 48시간, 08:00 별도 스케줄, 시그니처 `Result sendPending(LocalDateTime now)`(2026-12-07, "BAT-MAIL-01 이메일 발송" 절).
 - **테이블정의서 3.5절·8장 `notification.mail_status` 추가(PENDING/SENT/SKIPPED/FAILED, 기본 PENDING), `sent_at` 설명 "이메일 발송 시각, 보내지 않았으면 NULL", 인덱스 `idx_notification_mail_status_created`(2026-12-07).**
+- 4.1절 BAT-SCH-01 수집 범위: 계약월 "전월+당월" → 매매 최근 6개월(`sale-recollect-months`)·전월세 2개월, 재수집은 upsert로 등기·해제·동만 갱신(2026-12-07, "BAT-SCH-01 매매 재수집 범위" 절).
 - 4.1절 BAT-SCH-01·6.3/6.4절 흐름: 조합 순회(조기 중단 포함) 직후 BAT-NTF-01 직접 호출, 백필 미호출(2026-10-06).
 - 3.8절 SVC-NTF-01 `updateSettings()`: 요청이 대상 목록(`settings`, 1~200건)이고 한 트랜잭션, 임계치 0~20 정수·세 값 필수·같은 대상 중복 400(`DUPLICATE_NOTIFICATION_TARGET`)·남의 대상 403·없는 대상 404(2026-10-07, "MY-03 백엔드 보강" 절).
 - **테이블정의서 3.5절 `price_change_threshold_pct`: 허용 범위 0~20 정수(API 검증, 컬럼은 DECIMAL(4,1) 그대로)(2026-10-07).**
@@ -1444,6 +1445,19 @@ BAT-SCH-01 조합 순회가 끝나면 `WatchConditionEvaluator.evaluateAfterLoad
 **[처리완료 2026-12-07] 아래 미결 네 가지는 "BAT-MAIL-01 이메일 발송" 절에서 정했다. 발송 대기열은 이제 `sent_at IS NULL`이 아니라 `mail_status='PENDING'`이다.** ~~**BAT-MAIL-01 미결(구현할 때 정할 것):**~~ (1) `email_alert_yn=false` 설정의 알림을 어떻게 거를지 — 알림에 설정 ID가 없으므로 발송 시점에 (user, 대상)으로 설정을 다시 조회하는 등의 방법을 정한다. (2) 발송 후 `sent_at`을 채우는 갱신과 최종 실패 처리 — NULL로 두면 다음 실행에 다시 보내므로 재시도 상한이 필요하다. (3) 실행 시간은 03:00 수집 체인 뒤, 05:00 파기와 겹치지 않게. (4) **도입 전 누적된 미발송 알림.** 03:00 스케줄이 기본 활성이라 이 백엔드를 배포한 날부터 알림이 `sent_at IS NULL`로 매일 쌓인다 — BAT-MAIL-01을 나중에 붙이면 첫 실행에 몇 주치 알림이 한꺼번에 이메일로 나간다. 다음 중 하나를 설계에 넣는다: 발송 대상을 최근 N일 안에 생성된 알림으로 제한하거나, 도입 시점 이전의 미발송분을 발송하지 않는 것으로 정리한다(예: 도입 배포 때 그 이전 생성분을 발송 제외로 표시). 인앱 이력(MY-04)에는 그대로 남긴다.
 
 검증: 단위 `PriceChangeCalculatorTest`(반올림 경계 4.95→5.0, 음수, 임계치 일치, threshold 0에서 0.0 미발송·0.1 발송)·`NotificationTextFormatterTest`(1억, 9,999만원, 10억 5만원, 전세·월세, 층 없음, 200/500자 절단·코드포인트)·`LegalDongHierarchyTest`·`BatchExecutionOrchestratorTest`(적재 집합 전달·런마다 초기화·조기 중단 시 호출·평가 예외 흡수·백필 미호출)·`NotificationControllerTest`(createdAt 직렬화, 미발송 sentAt 키 생략). IT `WatchConditionEvaluatorMariaDbIT` 9건(LIKE 묶음이 갈려도 같은 법정동 집계를 한 번만 셈; 기존 DB에 sent_at 마이그레이션이 없으면 평가를 멈추고 실제 마이그레이션 파일 적용 후 알림 생성; 실제 적재 경로로 들어온 거래가 런 시작 이후 신규로 잡힘 — JVM KST·DB UTC 상태에서 created_at이 JVM 시각으로 저장됨을 확인, 적재 SQL을 `NOW()`로 바꾸면 실패; 기대 알림만 생성·건수·대표 trade_id·딥링크·`sent_at IS NULL`·WITHDRAWN 미생성·해제 제외·기간 밖 거래 제외·시군구 관심 지역 집계, 새 런 재실행 0건, 임계치 미만, 신규거래 끔, 빈 집합, 미발송 알림이 목록에 created_at 순으로). 변형 검증: 신규 거래 쿼리의 `created_at >= 런 시작`을 빼면 3건, `status = 'ACTIVE'`를 빼면 3건 실패한다. `./gradlew test` 672건, `./gradlew integrationTest` 99건(19개 클래스, 건너뜀 0) 전부 통과(2026-10-06, 기존 DB 마이그레이션·prefix 묶음 중복 IT 포함). 그 IT의 컨테이너 DB 타임존은 UTC-10으로 고정해 JVM 타임존(KST·UTC)과 항상 다르게 둔다.
+
+### BAT-SCH-01 매매 재수집 범위 (2026-12-07, `fix/backend/sale-recollect-window`)
+
+정규 03:00 런은 계약월 기준 전월+당월만 받았다. 그래서 계약 후 두 달 안에 원천에 반영되지 않은 매매의 등기일·해제 여부가 다시 갱신되지 않고 굳었다("SCR-DTL-01" 절 완결 필요 (b)). 매매만 재수집 범위를 늘렸다.
+
+| 항목 | 결정 | 근거 | 무효화 조건 |
+| --- | --- | --- | --- |
+| **범위 — 매매 최근 6개월, 전월세 2개월(지성 결정)** | `homesense.batch.scheduler.sale-recollect-months`(환경변수 `BATCH_SALE_RECOLLECT_MONTHS`, 기본 6, `@Min(2)`)개월을 당월을 끝으로 매일 다시 받는다. 전월세는 `RENT_RECOLLECT_MONTHS = 2` 고정. 순회는 시군구마다 계약월 오름차순, 그 달을 받는 거래유형만(`BatchExecutionOrchestrator.recentMonths`, 거래유형별 월 목록). 백필(`orchestrateBackfill`)은 지정한 월을 두 유형 모두 받는다(변경 없음) | 로컬 실거래(2026-09 수집분, 9월 18일 적재 시점): 계약 후 경과별 등기 반영 비율 2개월 45% · 3개월 61% · 4개월 79% · 5개월 89% · 6개월 92% · 7개월 94%. 등기된 거래의 계약→등기 일수 60일 이내 66% · 90일 89% · 120일 97.5% · 180일 99.9%, 해제는 60일 87.5% · 90일 96% · 120일 98.6% · 180일 99.9%. 전월세는 원천에 등기·해제가 없어(TradeFieldMapper) 늘릴 이유가 없다. 4개월(호출 적음)·주 1회 6개월(요일 분기)도 검토했다 | 원천이 등기·해제를 더 늦게 채우는 것이 확인되면 값을 늘린다. VILLA 매매를 열면 같은 범위가 적용된다 |
+| 갱신 방식 확인 | 재수집은 새 행을 만들지 않고 같은 행의 `cancel_yn`·`cancel_date`·`registration_date`·`apt_dong`만 갱신한다 — dedup_hash에 이 열들이 들어가지 않고(`DedupHashCalculator`), upsert가 이 네 열만 갱신한다(`TradeRepository.upsert`). 매매 기본(15126469)·상세(15126468) 두 데이터셋이 같은 행에 upsert되는데, 실제 API(종로구 2026-06, 32건)에서 두 데이터셋의 rgstDate·cdealType·cdealDay·aptDong이 모두 같아 순서 때문에 값이 지워지지 않는다 | **실제 배치 확인(로컬, 백필 러너 `--code=41591 --month=202607`):** 9월 18일 이후 처음 다시 받은 매매 113건 — 행 수 113→113(새 행 0), 등기 40→103건(35.4%→91.2%, 지워진 것 0), 해제 3→4건, 동 정보 채워짐 | 해시 계산식에 등기·해제가 들어가거나 매처가 같은 거래를 다른 complex_id로 매칭하게 되면(해시가 달라져) 재수집이 중복 행을 만든다 — 재매칭 러너의 해시 복구 패스를 함께 돌린다 |
+| 호출량·소요 시간(어림) | 한 조합은 평균 76행이라 거의 1회 호출이다(페이지당 1,000행). 매매 데이터셋마다 하루 약 1,700회(전에는 약 570회), 전월세 약 570회 — data.go.kr 일일 한도(10,000) 안. 런 시간은 행당 upsert 약 9ms(매매)·6ms(전월세, 위 재수집 batch_log)로 매매 월 약 3.2만 건 × 6개월 × 2데이터셋 ≈ 1시간, 전월세 약 12분, API 대기 포함 약 1~1.5시간으로 어림한다(전에는 약 40분). **실측이 아니다** — 첫 정기 런의 시작·끝(batch_log started_at/finished_at)으로 확인한다 | `@Scheduled`는 기본 스레드 1개를 공유한다(설정 없음) — 03:00 런이 05:00을 넘기면 탈퇴 파기는 빠지지 않고 끝날 때까지 밀리고, 08:00 메일도 같다 | 런이 05:00을 자주 넘기면 매매 두 데이터셋 중 하나만 받거나(같은 행·같은 값이라 한쪽은 중복 처리다), `spring.task.scheduling.pool.size`를 늘린다 |
+| 부수 효과 | 재수집이 갱신한 행도 적재 결과의 단지·법정동 집합에 들어가 BAT-NTF-01 평가 범위·상세 캐시 삭제 범위가 넓어진다. 알림은 `created_at ≥ 런 시작`(신규 INSERT)만 세므로 갱신만으로는 생기지 않는다. 3~6개월 전 계약이 처음 신고되거나 정정돼 새로 INSERT되면 NEW_TRADE가 될 수 있다(전에는 수집 자체를 못 했다) | — | — |
+
+검증: `BatchExecutionOrchestratorTest` — 매매 6개월·전월세 2개월이 계약월 오름차순으로 정확히 8회 호출, 백필은 두 유형 모두 지정 월만, `recentMonths`. 기존 테스트는 매매 범위를 2로 명시해 그대로 둔다. 변형 검증: 거래유형별 월 필터를 빼면 1건 실패. `./gradlew test` 923건 통과.
 
 ### BAT-MAIL-01 이메일 발송 (2026-12-07, `feature/backend/notification-mail`)
 
@@ -3312,7 +3326,7 @@ URL에 `regionCode`만 있고 `regionLabel`이 없을 때(직접 진입·새로�
 
 **완결 필요(DTL-01에서 등록)**
 - **[처리완료 2026-10-23, `fix/frontend/auth-followups`] ~~(a) 가입 후 원래 화면으로 복귀 — 별도 브랜치 `fix/frontend/signup-return-path`.~~** "로그아웃 조건부 삭제와 가입 후 복귀" 절. 아래는 원문. 지금 AUTH-01(로그인)은 `location.state.from`으로 돌아가지만, 로그인 화면에서 AUTH-02(회원가입)로 넘어갈 때 `from`을 넘기지 않아 가입 후에는 항상 `/`로 간다. 단지 상세에서 비로그인으로 관심 등록 → 로그인 화면 → 회원가입을 거치면 상세로 돌아오지 못하고, 관심 등록 재생도 홈에서 일어난다. AUTH-01 → AUTH-02 링크에 `state.from`을 이어 주고 가입 성공 시 `getRedirectPath()`로 복귀하게 한다.
-- **(b) 배포 전 확인 — 계약 후 2개월이 지난 거래의 해제·등기 갱신(수집 범위 재설계).** **[2026-10-06 범위 축소]** 정규 배치가 전월+당월을 수집하므로 "월말 계약분 누락"은 생기지 않는다(그 전제는 틀렸다). 남는 문제는 2개월이 지난 계약의 해제·등기 정보가 더는 갱신되지 않고 굳는 것뿐이다. 03:00 스케줄은 이미 기본 활성이라 "활성화 전"이 아니라 배포 전에 확인한다. 이하 원문: 이력 표의 "등기 전"·"해제"는 `trade.registration_date`·`cancel_yn`·`cancel_date`에 달려 있다. 등기·해제는 계약보다 몇 주~몇 달 늦게 원천에 반영된다. **2026-09-30 코드로 확인한 사실:** (1) upsert SQL(`TradeRepository.upsert()`의 `ON DUPLICATE KEY UPDATE`)은 `cancel_yn`·`cancel_date`·`registration_date`·`apt_dong`을 갱신한다 — 다만 실 배치로 값이 실제로 바뀌는지는 검증하지 않았다. (2) **[2026-10-06 정정] 정규 배치는 전월+당월 두 달을 수집한다**(`orchestrate(targetMonth)`가 `targetMonth.minusMonths(1)`과 `targetMonth`를 순회 — 처음 "이번 달만"이라고 쓴 것은 `TradeCollectionScheduler`만 보고 쓴 오류였다). 그래도 계약 다음 달이 지나 원천에 반영되는 등기·해제는 다시 받아오지 않는다 — 계약 후 두 달 안에 등기되지 않은 거래는 영원히 "등기 전", 그 뒤 해제된 거래는 영원히 "해제" 없이 남는다(Phase 0 실측: 매매 등기일자 NULL 비율이 2월 6% → 9월 94%, 최근 달일수록 높다). 활성화 전에 재수집 범위(예: 최근 N개월 재조회)를 정하고, 그 범위에서 upsert가 세 필드를 실제로 바꾸는지 실 배치로 확인한다.
+- **[처리완료 2026-12-07, `fix/backend/sale-recollect-window`] ~~(b) 배포 전 확인 — 계약 후 2개월이 지난 거래의 해제·등기 갱신(수집 범위 재설계).~~** 매매는 최근 6개월을 매일 다시 받는다 — "BAT-SCH-01 매매 재수집 범위" 절. 아래는 당시 기록.** **[2026-10-06 범위 축소]** 정규 배치가 전월+당월을 수집하므로 "월말 계약분 누락"은 생기지 않는다(그 전제는 틀렸다). 남는 문제는 2개월이 지난 계약의 해제·등기 정보가 더는 갱신되지 않고 굳는 것뿐이다. 03:00 스케줄은 이미 기본 활성이라 "활성화 전"이 아니라 배포 전에 확인한다. 이하 원문: 이력 표의 "등기 전"·"해제"는 `trade.registration_date`·`cancel_yn`·`cancel_date`에 달려 있다. 등기·해제는 계약보다 몇 주~몇 달 늦게 원천에 반영된다. **2026-09-30 코드로 확인한 사실:** (1) upsert SQL(`TradeRepository.upsert()`의 `ON DUPLICATE KEY UPDATE`)은 `cancel_yn`·`cancel_date`·`registration_date`·`apt_dong`을 갱신한다 — 다만 실 배치로 값이 실제로 바뀌는지는 검증하지 않았다. (2) **[2026-10-06 정정] 정규 배치는 전월+당월 두 달을 수집한다**(`orchestrate(targetMonth)`가 `targetMonth.minusMonths(1)`과 `targetMonth`를 순회 — 처음 "이번 달만"이라고 쓴 것은 `TradeCollectionScheduler`만 보고 쓴 오류였다). 그래도 계약 다음 달이 지나 원천에 반영되는 등기·해제는 다시 받아오지 않는다 — 계약 후 두 달 안에 등기되지 않은 거래는 영원히 "등기 전", 그 뒤 해제된 거래는 영원히 "해제" 없이 남는다(Phase 0 실측: 매매 등기일자 NULL 비율이 2월 6% → 9월 94%, 최근 달일수록 높다). 활성화 전에 재수집 범위(예: 최근 N개월 재조회)를 정하고, 그 범위에서 upsert가 세 필드를 실제로 바꾸는지 실 배치로 확인한다.
 
 
 검증: vitest 64건(추가: `priceTrend.test.ts` 10건, `useFavoriteToggle.test.tsx` 실패 시 서버 문구·재동기화 2건과 진행 중 중복 클릭 1건 — 재동기화 호출을 빼면 2건 실패). e2e `dtl01-detail-check` 101/101(모킹 + 실 백엔드 360/768/1280, 세션 헤더·최근 조회 기록·360px 푸터 검사 포함). 거래상세 모달은 360×640에서 항목이 가장 많은 매매 거래(동·등기일자·해제·토지임대부)로 열어 본문이 넘치는 상태에서 "닫기" 버튼이 스크롤 영역 밖에 있고 연 직후 뷰포트 안인지 검사한다 — 버튼을 스크롤 영역 안으로 옮기면 2건 실패한다(변형 검증, 2026-10-01). `tsc -b`, `eslint`(기존 경고 3건), `npm run build` 통과(번들 596kB로 청크 크기 경고 — develop부터 있던 경고, 위 행).
@@ -3452,7 +3466,7 @@ text/html`(index.html 본문)을 돌려주면 `pageerror`가 정확히 재현된
 
 | 작업 | 시각(KST) | 운영 활성 | 끄는 설정 |
 | --- | --- | --- | --- |
-| BAT-SCH-01 수집(`TradeCollectionScheduler`) | 매일 03:00 | 켜짐 — `homesense.scheduling.enabled` 기본 true, 운영 재정의 없음 | `homesense.scheduling.enabled=false`(모든 `@Scheduled`) |
+| BAT-SCH-01 수집(`TradeCollectionScheduler`) | 매일 03:00 — 매매 최근 6개월·전월세 2개월(`BATCH_SALE_RECOLLECT_MONTHS`), 어림 1~1.5시간 | 켜짐 — `homesense.scheduling.enabled` 기본 true, 운영 재정의 없음 | `homesense.scheduling.enabled=false`(모든 `@Scheduled`) |
 | └ BAT-GEO-01 지오코딩(수집 런 끝) | 03:00 런 안 | 켜짐 — `GEOCODING_SCHEDULED_ENABLED` 기본 true | `GEOCODING_SCHEDULED_ENABLED=false` |
 | └ BAT-NTF-01 알림 평가(수집 런 끝) | 03:00 런 안 | 켜짐 — 항상(수집 런과 같이) | 수집을 끄면 같이 꺼짐 |
 | BAT-USR-01 탈퇴 계정 파기(`WithdrawnUserPurgeScheduler`) | 매일 05:00(`WITHDRAWAL_PURGE_CRON`) | 켜짐 — `WITHDRAWAL_PURGE_ENABLED` 기본 true, 유예 `WITHDRAWAL_GRACE_DAYS` 기본 7(방침 `withdrawalGraceDays`와 같음) | `WITHDRAWAL_PURGE_ENABLED=false`. 로컬 프로필은 false |
@@ -3480,6 +3494,7 @@ text/html`(index.html 본문)을 돌려주면 `pageerror`가 정확히 재현된
 | `GEOCODING_DAILY_LIMIT` / `GEOCODING_REQUEST_INTERVAL_MILLIS` / `GEOCODING_SCHEDULED_ENABLED` | 지오코딩 호출 상한·간격·정기 실행 | 선택(기본 10000 / 100 / true) — 상한은 카카오 콘솔 일일 한도 확인 후 | 정수 |
 | `COMPLEX_MAP_MAX_RESULTS` | 지도 마커 상한 | 선택(기본 500) | 정수 |
 | `NOTIFICATION_HISTORY_RETENTION_MONTHS` | 알림 이력 조회 기간 — 프론트 안내 문구와 같아야 한다 | 선택(기본 6) | 정수 |
+| `BATCH_SALE_RECOLLECT_MONTHS` | 정기 런이 매매를 다시 받는 계약월 수(등기·해제 갱신) | 선택(기본 6, 최소 2) | 정수 |
 | `NOTIFICATION_MAIL_ENABLED` / `NOTIFICATION_MAIL_CRON` / `NOTIFICATION_MAIL_SEND_INTERVAL_MILLIS` | 알림 메일 정기 발송·시각·메일 간격 | 선택(기본 true / `0 0 8 * * *` / 1000) — 간격은 SES 프로덕션 액세스 후 줄인다 | — |
 
 운영 프로필은 `SPRING_PROFILES_ACTIVE=prod`로 켠다(기본 `application.properties`가 `spring.profiles.active=local`). **인프라 작업에서 확인할 것:** (1) JDBC URL의 `useSSL=true`가 MariaDB Connector/J 3.x에서 RDS 인증서로 실제 TLS 검증까지 하는지(`sslMode` 옵션), (2) ElastiCache가 전송 중 암호화를 쓰면 `spring.data.redis.ssl.enabled=true`가 필요하다(지금 설정 없음), (3) 백엔드 배포 전 `VITE_API_BASE_URL`(프론트)을 API 도메인으로 설정.
