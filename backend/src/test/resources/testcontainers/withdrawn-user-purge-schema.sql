@@ -234,8 +234,10 @@ CREATE TABLE notification (
     trade_id            BIGINT UNSIGNED  NULL,
     is_read             BOOLEAN          NOT NULL,
     sent_at             DATETIME         NULL,
+    mail_status         VARCHAR(10)      NOT NULL DEFAULT 'PENDING',
     created_at          DATETIME         NOT NULL,
     PRIMARY KEY (notification_id),
+    KEY idx_notification_mail_status_created (mail_status, created_at),
     CONSTRAINT fk_notification_user FOREIGN KEY (user_id)
         REFERENCES user (user_id) ON DELETE CASCADE ON UPDATE RESTRICT,
     CONSTRAINT fk_notification_complex FOREIGN KEY (complex_id)
@@ -244,5 +246,6 @@ CREATE TABLE notification (
         REFERENCES legal_district_code (legal_dong_cd) ON DELETE SET NULL ON UPDATE RESTRICT,
     CONSTRAINT fk_notification_trade FOREIGN KEY (trade_id)
         REFERENCES trade (trade_id) ON DELETE SET NULL ON UPDATE RESTRICT,
-    CONSTRAINT ck_notification_type CHECK (notification_type IN ('PRICE_CHANGE','NEW_TRADE'))
+    CONSTRAINT ck_notification_type CHECK (notification_type IN ('PRICE_CHANGE','NEW_TRADE')),
+    CONSTRAINT ck_notification_mail_status CHECK (mail_status IN ('PENDING','SENT','SKIPPED','FAILED'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='알림';
