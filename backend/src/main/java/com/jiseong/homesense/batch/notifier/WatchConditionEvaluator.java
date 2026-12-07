@@ -32,8 +32,8 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * BAT-NTF-01. BAT-SCH-01 조합 순회가 끝난 뒤 이번 런과 연관된 알림 설정만 평가해 notification을 만든다
- * (FR-6.1, FR-6.2). 이메일 발송(BAT-MAIL-01)은 하지 않는다 — 알림은 {@code sent_at=NULL}로 만들어지고 그것이 곧
- * 발송 대기열이다(D1·D8). 결정 근거는 CLAUDE.md "BAT-NTF-01 구현 결정 사항".
+ * (FR-6.1, FR-6.2). 이메일 발송(BAT-MAIL-01)은 하지 않는다 — 알림은 {@code sent_at=NULL}, {@code mail_status=PENDING}으로
+ * 만들어지고 PENDING이 곧 발송 대기열이다(D1·D8, {@link NotificationMailSender}). 결정 근거는 CLAUDE.md "BAT-NTF-01 구현 결정 사항".
  *
  * <ul>
  *   <li>NEW_TRADE: 이번 런에 신규 INSERT된 해제되지 않은 거래(매매·전월세)가 있으면 설정당 1건으로 묶어 만든다.

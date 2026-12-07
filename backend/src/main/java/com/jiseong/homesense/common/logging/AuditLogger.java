@@ -92,4 +92,20 @@ public class AuditLogger {
                 .setCause(e)
                 .log("PASSWORD_RESET_MAIL_FAILURE userId={}", userId);
     }
+
+    /**
+     * BAT-MAIL-01 알림 메일 최종 실패 — 재시도까지 실패해 그 회원의 대기 알림을 FAILED로 둔 경우. 알림은 MY-04 이력에 그대로
+     * 남는다(설계서 4.10절). 수신 주소는 남기지 않는다. {@code retryable}이 false면 SES가 요청 자체를 거부한 것이다(샌드박스의
+     * 검증되지 않은 수신자 등).
+     */
+    public void logNotificationMailFailure(Long userId, int notificationCount, boolean retryable, Throwable e) {
+        log.atWarn()
+                .addKeyValue("auditEvent", "NOTIFICATION_MAIL_FAILURE")
+                .addKeyValue("userId", userId)
+                .addKeyValue("notificationCount", notificationCount)
+                .addKeyValue("retryable", retryable)
+                .setCause(e)
+                .log("NOTIFICATION_MAIL_FAILURE userId={} notificationCount={} retryable={}",
+                        userId, notificationCount, retryable);
+    }
 }
