@@ -3449,7 +3449,7 @@ text/html`(index.html 본문)을 돌려주면 `pageerror`가 정확히 재현된
 
 ## 배포 설정 (2026-10-22, `fix/backend/pre-deploy-hardening`)
 
-백엔드 첫 배포 전에 코드·설정에서 끝낸 항목이다. 인프라(EC2·RDS·Dockerfile·CI)는 다음 작업이고, 그 작업은 아래 "운영 필수 환경변수" 표를 그대로 쓴다.
+백엔드 첫 배포 전에 코드·설정에서 끝낸 항목이다. 인프라는 바로 아래 "운영 인프라(EC2 한 대)" 절(2026-12-07) — RDS·ElastiCache는 쓰지 않는다.
 
 | 항목 | 결정 | 근거 | 무효화 조건 |
 | --- | --- | --- | --- |
@@ -3457,7 +3457,7 @@ text/html`(index.html 본문)을 돌려주면 `pageerror`가 정확히 재현된
 | **오류 응답(COM-EXC-01)** | 4xx 응답에 `getMessage()` 원문을 넣지 않는다. `HttpMessageNotReadableException` → 400 `INVALID_REQUEST_BODY` "요청 형식이 올바르지 않습니다"(깨진 JSON·타입 불일치·본문 없음), 경로·쿼리 타입 불일치 → 400 `INVALID_PARAMETER` "요청 값의 형식이 올바르지 않습니다: {파라미터 이름}", 필수 파라미터 누락 → 400 `MISSING_PARAMETER` "필수 요청 값이 없습니다: {이름}", 405 `METHOD_NOT_ALLOWED`·415 `UNSUPPORTED_MEDIA_TYPE`·404 `NOT_FOUND`·413 `CONTENT_TOO_LARGE`는 고정 문구, 그 밖의 4xx는 "요청을 처리할 수 없습니다". 파라미터 이름은 클라이언트가 보낸 이름이라 붙인다. `@ModelAttribute` 바인딩 실패(타입 변환)의 필드 메시지는 "형식이 올바르지 않습니다"로 바꾸고 검증 실패 메시지는 유지한다(입력값을 넣는 제약 메시지 없음 — 2026-10-22 grep). 부모가 넘긴 헤더(405 `Allow`)는 유지한다 | 실측(2026-10-22 로컬 앱): Jackson 파싱 원문, 본문 누락 시 컨트롤러 메서드 시그니처(`com.jiseong.homesense…AuthController.login(...)`), 타입 불일치 시 대상 클래스와 입력값, 정적 리소스 경로가 응답에 나갔다. 검증: `GlobalExceptionHandlerTest` — 각 경우 본문에 `com.`·`org.`·`java.`·`Exception`·`Jackson`·입력값이 없음. 원문 메시지로 되돌리면 10건 실패 | 프론트가 특정 4xx 원문 문구에 기대게 되면(지금은 없음 — 2026-10-22 grep) |
 | **로그 마스킹(COM-LOG-01)** | 로그 출력은 Spring Boot 내장 logstash 구조화 로깅(`logging.structured.format.console=logstash`)이라, `logging.structured.json.customizer=…LogMaskingJsonMembersCustomizer` 한 지점에서 **모든 문자열 값(message·stack_trace·key-value)**에 `LogMasking.mask()`를 건다 — 이메일 `a***@e***.com`, `Bearer ***`, JWT → `***JWT***`, `?token=***`(재설정 링크). 토큰을 직접 로그에 남기는 코드는 없다(2026-10-22 grep) — 마스킹은 안전망이다 | 5xx 경로가 예외를 그대로 남겨 DB 오류 원문("Duplicate entry 'x@y.com'")의 이메일이 stack_trace에 섞일 수 있었다. 메시지만 가리는 방식(패턴 변환기 등)은 스택트레이스를 놓친다. 검증: `StructuredLogMaskingTest`(실제 콘솔 출력 캡처 — 예외 메시지의 이메일이 stack_trace에서도 가려짐, main 설정에 customizer 있음). customizer를 비우면 2건 실패 | 구조화 로깅을 끄고 패턴 로그로 바꾸거나 파일·외부 수집기로 다른 인코더를 쓰면, 그 출력에도 같은 마스킹을 건다 |
 | **CORS(COM-SEC-01)** | 운영은 프론트(`https://hmss.site`·`https://www.hmss.site`)가 별도 API 도메인을 부른다. `CORS_ALLOWED_ORIGINS`(쉼표 구분)를 `homesense.cors.allowed-origins`로 받아(`CorsProperties`) Spring Security `http.cors()`에 넣는다(`CorsConfig`, `/api/**`). 운영 프로필은 `homesense.cors.required=true`라 비어 있으면 기동 실패. 각 항목은 `http(s)://호스트[:포트]`여야 하고 스킴 없음·경로·쿼리·프래그먼트·사용자 정보·끝 슬래시·`*`는 기동 시 거부한다(`CorsProperties.isOrigin` — Spring은 설정값을 브라우저 `Origin`과 문자열로 비교해, `hmss.site`나 `https://hmss.site/app`은 기동은 되지만 모든 요청이 막힌다, Codex P2). 메서드 GET·POST·PUT·PATCH·DELETE·OPTIONS, 헤더 `Authorization`·`Content-Type`·`X-Session-Id`(비로그인 조회 이력), `allowCredentials` 끔(토큰은 쿠키가 아니라 헤더), preflight 캐시 1시간. 로컬은 비워 두고 Vite 프록시를 쓴다 | 검증: `CorsPropertiesTest`(필수·오리진 형식 9종·포트 허용·공백 — 형식 검사를 옛 조건으로 되돌리면 실패), `CorsFilterChainTest`(실제 필터 체인 — 허용 출처 preflight는 인증 필요 경로도 200·`Allow-Credentials` 없음, 다른 출처·허용하지 않은 헤더 403), `ProdProfileSettingsTest` | 쿠키 기반 인증을 도입하거나(그때 `allowCredentials`·CSRF를 다시 본다), 프론트·API를 같은 출처(리버스 프록시)로 옮기면 |
-| **시간대** | `HomeSenseApplication.main()`이 `SpringApplication.run` 전에 `TimeZone.setDefault(Asia/Seoul)`. `spring.jackson.time-zone=Asia/Seoul`과 같다(`ServiceTimeZoneTest`). **DB 쪽 시각 함수는 쓰지 않는다** — 코드·네이티브 SQL·JPQL·DDL 어디에도 `NOW()`·`CURRENT_TIMESTAMP`·`CURDATE()`·`DEFAULT CURRENT_TIMESTAMP`가 없고(2026-10-22 grep), 모든 시각은 JVM이 만든다(JPA auditing, `LocalDateTime.now()`, KST `Clock`). 그래서 RDS 파라미터 그룹 `time_zone`은 저장 값에 영향이 없다 — 사람이 직접 `NOW()`로 조회할 때 헷갈리지 않게 Asia/Seoul로 맞추는 것을 권장(필수 아님). 로컬 DB는 `@@global.time_zone=SYSTEM`(Asia/Seoul) | 인프라 JVM 옵션은 다른 값을 줘도 main()이 덮는다 | DB 쪽 시각 함수를 쓰는 SQL을 추가하면 RDS `time_zone`을 Asia/Seoul로 맞추는 것이 필수가 된다 |
+| **시간대** | `HomeSenseApplication.main()`이 `SpringApplication.run` 전에 `TimeZone.setDefault(Asia/Seoul)`. `spring.jackson.time-zone=Asia/Seoul`과 같다(`ServiceTimeZoneTest`). **DB 쪽 시각 함수는 쓰지 않는다** — 코드·네이티브 SQL·JPQL·DDL 어디에도 `NOW()`·`CURRENT_TIMESTAMP`·`CURDATE()`·`DEFAULT CURRENT_TIMESTAMP`가 없고(2026-10-22 grep), 모든 시각은 JVM이 만든다(JPA auditing, `LocalDateTime.now()`, KST `Clock`). 그래서 DB 서버 `time_zone`은 저장 값에 영향이 없다 — 운영 MariaDB 컨테이너는 `TZ=Asia/Seoul`(compose)이라 사람이 `NOW()`로 조회해도 KST다. 로컬 DB는 `@@global.time_zone=SYSTEM`(Asia/Seoul) | 인프라 JVM 옵션은 다른 값을 줘도 main()이 덮는다 | DB 쪽 시각 함수를 쓰는 SQL을 추가하면 DB 서버 시간대가 Asia/Seoul인지가 필수 조건이 된다(컨테이너 `TZ`를 바꾸지 않는다) |
 | **API 문서** | 운영 프로필에서 `springdoc.api-docs.enabled=false`, `springdoc.swagger-ui.enabled=false` | 검증: `ProdProfileSettingsTest`(application-prod.properties를 얹으면 `/v3/api-docs`·`/swagger-ui/index.html` 404, 줄을 지우면 실패) | — |
 | **로그 레벨 패키지** | `logging.level.com.jiseong.homesense`(로컬 DEBUG, 운영 INFO). 예전 `com.homesense`는 아무 로거에도 맞지 않았다 | 앱 코드에 DEBUG 로그 호출 없음 | — |
 | **캐시 일괄 삭제(COM-CACHE-01)** | `BatchStrategies.scan(1000)` — 캐싱 절 | — | — |
@@ -3476,12 +3476,13 @@ text/html`(index.html 본문)을 돌려주면 `pageerror`가 정확히 재현된
 
 | 이름 | 용도 | 필수 | 형식 예 |
 | --- | --- | --- | --- |
-| `DB_HOST` | MariaDB(RDS) 호스트 | 필수 | `xxx.ap-northeast-2.rds.amazonaws.com` |
+| `DB_HOST` | MariaDB 호스트 — 운영은 compose가 넣는다(`mariadb`) | 필수 | `mariadb` |
+| `SPRING_DATASOURCE_URL` | 운영은 compose가 `application-prod.properties`의 URL(`useSSL=true`)을 `sslMode=disable`로 덮는다 — 같은 서버의 컨테이너 DB라 TLS가 없다 | compose가 넣음 | `jdbc:mariadb://mariadb:3306/homesense?...&sslMode=disable` |
 | `DB_PORT` | MariaDB 포트 | 선택(기본 3306) | `3306` |
 | `DB_USERNAME` / `DB_PASSWORD` | DB 계정 | 필수 | 문자열 |
-| `REDIS_HOST` | Redis(ElastiCache) 호스트 | 필수 | 호스트명 |
+| `REDIS_HOST` | Redis 호스트 — 운영은 compose가 넣는다(`redis`) | 필수 | `redis` |
 | `REDIS_PORT` | Redis 포트 | 선택(기본 6379) | `6379` |
-| `REDIS_PASSWORD` | Redis 비밀번호 | 선택(기본 없음) | 문자열 |
+| `REDIS_PASSWORD` | Redis 비밀번호 — 운영 Redis는 `requirepass`로 같은 값을 쓴다 | 운영 필수(SSM) | 문자열 |
 | `JWT_SECRET` | JWT 서명 키(HS256, 32바이트 이상) | 필수 | 임의 문자열 |
 | `DATA_GO_KR_SERVICE_KEY` | 국토부 실거래가 Open API 서비스키 | 필수 | 디코딩된 키 |
 | `KAKAO_API_KEY` | 카카오 REST API 키(지오코딩 — 프론트 JavaScript 키 아님) | 필수 | 문자열 |
@@ -3497,9 +3498,35 @@ text/html`(index.html 본문)을 돌려주면 `pageerror`가 정확히 재현된
 | `BATCH_SALE_RECOLLECT_MONTHS` | 정기 런이 매매를 다시 받는 계약월 수(등기·해제 갱신) | 선택(기본 6, 최소 2) | 정수 |
 | `NOTIFICATION_MAIL_ENABLED` / `NOTIFICATION_MAIL_CRON` / `NOTIFICATION_MAIL_SEND_INTERVAL_MILLIS` | 알림 메일 정기 발송·시각·메일 간격 | 선택(기본 true / `0 0 8 * * *` / 1000) — 간격은 SES 프로덕션 액세스 후 줄인다 | — |
 
-운영 프로필은 `SPRING_PROFILES_ACTIVE=prod`로 켠다(기본 `application.properties`가 `spring.profiles.active=local`). **인프라 작업에서 확인할 것:** (1) JDBC URL의 `useSSL=true`가 MariaDB Connector/J 3.x에서 RDS 인증서로 실제 TLS 검증까지 하는지(`sslMode` 옵션), (2) ElastiCache가 전송 중 암호화를 쓰면 `spring.data.redis.ssl.enabled=true`가 필요하다(지금 설정 없음), (3) 백엔드 배포 전 `VITE_API_BASE_URL`(프론트)을 API 도메인으로 설정.
+운영 프로필은 `SPRING_PROFILES_ACTIVE=prod`로 켠다(기본 `application.properties`가 `spring.profiles.active=local`, 운영은 compose가 넣는다). 운영 값은 SSM Parameter Store `/homesense/prod/*` → `deploy/render-env.sh` → `deploy/.env`로 들어가고, 호스트·출처처럼 비밀이 아닌 값은 `deploy/docker-compose.yml`에 있다. **[2026-12-07 정리]** 예전 "인프라 작업에서 확인할 것" 세 가지: (1) `useSSL=true`의 RDS 인증서 검증 — RDS를 쓰지 않아 해당 없음(`sslMode=disable`로 덮음), (2) ElastiCache 전송 중 암호화 — 해당 없음(같은 서버의 Redis 컨테이너, SSL 설정 안 켬), (3) `VITE_API_BASE_URL=https://api.hmss.site` — 런북 8단계.
 
 **배포 체크리스트에서 새 DB에는 해당 없는 것:** 기존 DB 마이그레이션 4건(위 "스키마 기준" 행 + `notification_mail_status.sql`, 2026-12-07), 정수가 아닌 임계치 보정(SCR-MY-03 절 — 로컬 DB 0건).
+
+
+## 운영 인프라(EC2 한 대) (2026-12-07, `feature/infra/ec2-deploy`)
+
+`https://api.hmss.site`. 파일은 `backend/Dockerfile`·`deploy/`·`.github/workflows/deploy.yml`, 따라 할 순서는 **`deploy/README.md`(런북)**. 확정 결정(지성, 다시 논의하지 않음): EC2 한 대 + Docker Compose, RDS·ElastiCache·ALB 없음(비용), 프론트는 Vercel, 시크릿은 SSM Parameter Store, DB는 매일 S3 백업 7일, 배포는 GitHub Actions → Docker Hub → SSM Run Command(OIDC, SSH·장기 키 없음), 운영 배포 브랜치는 `main`.
+
+| 항목 | 결정 | 근거 | 무효화 조건 |
+| --- | --- | --- | --- |
+| 서버 | t4g.small(arm64, 2GB) · Amazon Linux 2023 · 서울 · 루트 30GB gp3 · swap 2GB(`bootstrap.sh`). 컨테이너: Caddy(80/443, 인증서 자동) · app(`127.0.0.1:8080`만) · MariaDB 10.11 · Redis 7. 외부 포트는 80/443뿐, 접속은 Session Manager | 기본 8GB 디스크는 이미지·DB·로그에 부족하다 | 트래픽이 늘어 한 대로 부족해지면 DB부터 분리한다 |
+| 메모리 상한 | app 900m(`-Xms256m -Xmx512m -XX:+ExitOnOutOfMemoryError`) · MariaDB 640m(buffer pool 256M, 연결 50) · Redis 256m(maxmemory 128mb) · Caddy 128m | 로컬 측정(전체 데이터, 동시 16요청 600건): app 최대 약 506MiB, MariaDB 약 313MiB, Redis 수 MiB — 합계 약 1GB | 실측이 상한에 가까워지면(서버 `docker stats`) 힙·buffer pool을 다시 정한다 |
+| DB 연결 TLS | compose가 `SPRING_DATASOURCE_URL`로 `sslMode=disable`을 넣는다. 코드·`application-prod.properties`는 그대로(`useSSL=true`) | 같은 서버의 컨테이너 네트워크 안이라 TLS가 없고, 켜면 연결이 실패한다 | DB를 다른 서버(RDS 등)로 옮기면 이 덮어쓰기를 지우고 TLS 검증을 켠다 |
+| 스키마 | MariaDB 볼륨이 비었을 때만 `schema_all.sql`이 init 스크립트로 들어간다(compose 마운트). 그 뒤 데이터만 적재(`import-data.sh`) | `ddl-auto=validate`라 앱보다 스키마가 먼저여야 한다. 로컬에서 빈 컨테이너 → 앱 기동(validate 통과) 확인 | 스키마를 바꾸는 릴리스는 `backend/src/main/resources/schema/*.sql`을 배포 전에 서버 DB에 직접 적용한다(자동 마이그레이션 없음) |
+| Redis | `requirepass`, AOF 켬, `maxmemory-policy volatile-lru`, SSL 안 켬 | TTL 없는 키(`region:prefix-map:version` 등)가 지워지지 않아야 한다. 같은 서버 안이라 TLS 불필요 | Redis를 다른 서버로 옮기면 `spring.data.redis.ssl.enabled`를 본다 |
+| SES | 인스턴스 역할(`homesense-ec2-role`, `ses:FromAddress=noreply@hmss.site`만). `AWS_SES_ACCESS_KEY`는 두지 않는다. IMDSv2 필수·hop limit 2 | hop limit 1이면 컨테이너가 인스턴스 메타데이터에 닿지 못해 자격 증명을 못 얻는다 | 발신 주소를 바꾸면 역할 정책의 조건도 바꾼다 |
+| 배포 흐름 | main push(backend·deploy·schema·워크플로 경로) → `./gradlew build`(단위 테스트) → `linux/amd64,linux/arm64` 이미지(`<사용자>/homesense-backend:<sha>`, Docker Hub 공개) → OIDC로 `homesense-github-deploy` 역할(main 브랜치·이 인스턴스·`AWS-RunShellScript`만) → SSM으로 `deploy.sh`. Dockerfile에 RUN이 없어 arm64를 에뮬레이션 없이 만든다(로컬 buildx로 arm64 이미지 생성 확인) | 저장소가 공개라 Actions 로그가 공개된다 — `deploy.sh`는 앱 로그를 내보내지 않고, 계정 ID는 마스킹한다. OIDC `sub`는 옛 형식과 숫자 ID 형식(2026-07-15 이후 생성·이름변경 저장소 — 이 저장소는 2026-08-27 생성) 둘 다 허용 | Docker Hub 저장소를 비공개로 바꾸면 서버에 로그인이 필요하다 |
+| 상태 확인·롤백 | actuator가 없어 `GET /api/search/popular` 200으로 본다(DB·Redis를 모두 거친다). 5분 안에 안 되면 `deploy.sh`가 직전 이미지로 되돌리고 실패로 끝난다 | 로컬 검증: 응답하지 않는 이미지로 배포 → 실패·직전 이미지 복귀·API 200, 정상 이미지 → 성공(종료 코드 1/0) | actuator를 도입하면 `/actuator/health`로 바꾼다 |
+| 시크릿 | SSM `/homesense/prod/*`(SecureString). DB·Redis 비밀번호·JWT 키는 `put-params.sh`가 생성, data.go.kr·카카오 키는 직접 입력. `.env`는 값을 작은따옴표로 감싼다(root 600) | data.go.kr 키에 `+ / =`가 있다. 작은따옴표가 든 값은 `render-env.sh`가 거절한다 | — |
+| 백업 | 매일 06:00(systemd 타이머) `mariadb-dump --single-transaction`(전체 DB, 회원 포함) → gzip → S3 `daily/`, 버킷 수명주기 7일 | 05:00 파기 뒤, 08:00 메일 전. 로컬 검증: 전체 데이터 약 17MB, trade 행을 지운 뒤 복원하면 체크섬 일치 | 7일을 바꾸면 `/privacy` 문구(아래 완결 필요)도 같이 본다 |
+| 데이터 이관 | 로컬 DB에서 `legal_district_code`·`complex`·`trade`·`batch_log`만(회원·검색 로그 제외) `--no-create-info` 덤프 → S3 `import/` → `import-data.sh`(서버 DB가 비었을 때만) | 로컬 검증: 빈 컨테이너 DB에 적재 후 건수(24,080 / 21,680(좌표 21,247) / 204,529 / 6,467)와 행 체크섬(CRC32 합, 한글 포함)이 원본과 같음, 90MB 적재 약 11초 | — |
+| **이관 전 빠진 달 채우기(신규 판단)** | 로컬 데이터는 2026-09 수집에서 끝났다. 운영 정기 런은 매매 6개월·전월세 2개월만 받으므로 그대로 옮기면 전월세 9월 후반·10월이 영영 빈다. 덤프 전에 로컬에서 `backfill-lawd-cd` 러너에 새 옵션 `--all-codes`(활성 코드 전체)로 `--month=202609 --month=202610`을 받는다(런북 5-1) | `BackfillCommandLineRunner`는 "새로 활성화된 코드" 또는 `--code` 하나만 받을 수 있었다. 검증: `BackfillCommandLineRunnerTest`(활성 코드 전체·지정 월, batch_log 미조회) | 덤프와 첫 배포 사이가 2개월을 넘게 벌어지면 그만큼 월을 더한다 |
+| 첫 배치 | 데이터 이관을 첫 03:00 배치 전에 끝낸다. 앱은 첫 main 배포에서 처음 뜨므로 런북 순서(이관 → 릴리스)면 지켜진다 | 지오코딩 `geo:fail` 표시(Redis)는 옮기지 않아 첫 런이 좌표 없는 단지 214곳(지번 없는 219곳은 호출 없음)을 한 번 다시 찾는다 — 일일 상한 안 | — |
+| Vercel | Production Branch를 `develop` → `main`, `VITE_API_BASE_URL=https://api.hmss.site`(`/api` 없이) | 백엔드와 같은 릴리스 흐름. **이 날 이후 이 문서의 "Vercel Production Branch가 develop이라 머지가 곧 배포" 서술은 옛 기록이다 — 프론트도 main 머지로 나간다** | — |
+
+**운영 메모:** `DB_USERNAME`·`DB_PASSWORD`는 MariaDB 볼륨을 처음 만들 때만 계정이 생긴다 — SSM 값만 바꾸면 앱이 접속하지 못한다(런북 "시크릿 바꾸기"). 백업에서 복원하면 백업 이후 폐기된 Refresh Token이 되살아나므로 모두 폐기하고, 백업 이후 수동 즉시 삭제한 계정을 다시 지운다(런북 "백업 복원").
+
+**완결 필요 — `/privacy` 파기 문구와 S3 백업 7일(시행일은 지성이 정한다).** 2항은 "탈퇴 후 7일 경과 → 매일 새벽 자동 파기", 즉시 삭제 요청은 "지체 없이 처리", 7항은 "기록을 재생할 수 없는 기술적 방법으로 삭제"라고 한다. 운영 DB에서는 그대로지만, 파기 전에 만든 일일 백업(최대 7개)에 그 회원의 정보가 백업 보관 기간(7일) 동안 남는다 — 방침에 이 사실이 없다. 문안 제안은 PR 설명. 실가입을 받기 전에 반영하면 v1.5로, 받은 뒤면 13항대로 7일 전에 고지한다.
 
 ## 명령어
 
