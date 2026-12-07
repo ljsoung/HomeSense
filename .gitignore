@@ -70,3 +70,8 @@ dump.sql
 coverage/
 *.exec
 htmlcov/
+
+### === 로컬 AI 도구 설정(Codex) === ###
+# Codex용 로컬 설정과 가이드 — 저장소에 올리지 않는다(CLAUDE.md는 추적한다).
+/.codex/
+/AGENTS.md
