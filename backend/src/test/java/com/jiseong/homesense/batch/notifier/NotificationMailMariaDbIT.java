@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -12,6 +13,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Map;
 
@@ -103,6 +105,8 @@ class NotificationMailMariaDbIT extends RedisContainerSupport {
     private NotificationService notificationService;
     @Autowired
     private TransactionTemplate transactionTemplate;
+    @Autowired
+    private NotificationMailLock notificationMailLock;
     @MockitoBean
     private MailSender mailSender;
 
@@ -197,6 +201,41 @@ class NotificationMailMariaDbIT extends RedisContainerSupport {
         verify(mailSender, never()).send(anyString(), anyString(), anyString());
         assertStatus(a1, "PENDING", false);
         assertThat(redis.opsForValue().get(NotificationMailLock.KEY)).isEqualTo("other-run");
+    }
+
+    /**
+     * 실행이 잠금 TTL보다 길어져 잠금이 만료되고 다른 실행이 잡은 상황 — A에게 보낸 직후 키를 다른 실행의 토큰으로 바꾼다.
+     * 다음 메일 직전 확인에서 잃은 것을 알고 멈춰, 남은 알림은 PENDING으로 두고 다른 실행의 잠금은 지우지 않는다.
+     */
+    @Test
+    void 실행_중_잠금을_잃으면_더_보내지_않고_남의_잠금을_지우지_않는다() {
+        doAnswer(invocation -> {
+            redis.opsForValue().set(NotificationMailLock.KEY, "other-run");
+            return null;
+        }).when(mailSender).send(eq("a@test.com"), anyString(), anyString());
+
+        Result result = notificationMailSender.sendPending(NOW);
+
+        assertThat(result.stopReason()).isEqualTo(StopReason.LOCK_LOST);
+        assertStatus(a1, "SENT", true);
+        assertStatus(cRegion, "PENDING", false);
+        assertStatus(d1, "PENDING", false);
+        verify(mailSender, never()).send(eq("c@test.com"), anyString(), anyString());
+        verify(mailSender, never()).send(eq("d@test.com"), anyString(), anyString());
+        assertThat(redis.opsForValue().get(NotificationMailLock.KEY)).isEqualTo("other-run");
+    }
+
+    @Test
+    void 잠금_연장은_내_토큰일_때만_만료를_늘린다() {
+        String token = notificationMailLock.tryAcquire(Duration.ofSeconds(5)).orElseThrow();
+
+        assertThat(notificationMailLock.renew(token, Duration.ofMinutes(120))).isTrue();
+        assertThat(redis.getExpire(NotificationMailLock.KEY)).isGreaterThan(60L * 100);
+        assertThat(notificationMailLock.renew("someone-else", Duration.ofMinutes(120))).isFalse();
+
+        redis.opsForValue().set(NotificationMailLock.KEY, "other-run", Duration.ofSeconds(5));
+        assertThat(notificationMailLock.renew(token, Duration.ofMinutes(120))).isFalse();
+        assertThat(redis.getExpire(NotificationMailLock.KEY)).isLessThanOrEqualTo(5L);
     }
 
     @Test

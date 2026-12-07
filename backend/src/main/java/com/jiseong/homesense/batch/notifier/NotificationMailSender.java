@@ -26,7 +26,9 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>한 실행의 순서:
  * <ol>
- *   <li>실행 잠금을 잡는다({@link NotificationMailLock}). 다른 실행이 잡고 있으면 아무것도 하지 않는다.</li>
+ *   <li>실행 잠금을 잡는다({@link NotificationMailLock}). 다른 실행이 잡고 있으면 아무것도 하지 않는다. 메일을 보내기 직전마다
+ *     잠금이 아직 내 것인지 확인하며 연장하고, 잃었으면(TTL이 지나 다른 실행이 잡음) 더 보내지 않고 멈춘다 — 두 실행이 같은
+ *     대기 알림을 함께 보내지 않게.</li>
  *   <li>생성 후 {@code sendWindowHours}가 지난 대기 알림을 SKIPPED로 정리한다(보내지 않음).</li>
  *   <li>대기 알림이 있는 회원을 {@code userChunkSize}명씩 keyset으로 읽는다. 회원마다:
  *     ACTIVE가 아니면 모두 SKIPPED, 대상의 이메일 알림이 꺼졌거나 설정이 없으면 그 알림만 SKIPPED,
@@ -56,7 +58,9 @@ public class NotificationMailSender {
         /** 최종 실패가 연달아 나와 멈췄다. 남은 알림은 다음 실행으로 넘어간다. */
         CONSECUTIVE_FAILURES,
         /** 인터럽트로 멈췄다. */
-        INTERRUPTED
+        INTERRUPTED,
+        /** 실행 잠금을 잃어(만료 후 다른 실행이 잡음) 멈췄다. 남은 알림은 잠금을 가진 실행이나 다음 실행이 보낸다. */
+        LOCK_LOST
     }
 
     /**
@@ -78,14 +82,14 @@ public class NotificationMailSender {
 
     /** 대기 알림을 보낸다. */
     public Result sendPending(LocalDateTime now) {
-        Optional<String> token = lock.tryAcquire(Duration.ofMinutes(properties.lockTtlMinutes()));
+        Optional<String> token = lock.tryAcquire(lockTtl());
         if (token.isEmpty()) {
             log.atWarn().addKeyValue("auditEvent", "NOTIFICATION_MAIL_RUN")
                     .log("NOTIFICATION_MAIL_RUN skipped: another run holds the lock");
             return new Result(StopReason.ALREADY_RUNNING, false, 0, 0, 0, 0, 0, 0, 0);
         }
         try {
-            return logged(process(now, false));
+            return logged(process(now, token.get()));
         } finally {
             lock.release(token.get());
         }
@@ -93,10 +97,12 @@ public class NotificationMailSender {
 
     /** 보내지도 상태를 바꾸지도 않고, 지금 실행하면 어떻게 처리할지만 센다(잠금도 잡지 않는다). */
     public Result dryRun(LocalDateTime now) {
-        return logged(process(now, true));
+        return logged(process(now, null));
     }
 
-    private Result process(LocalDateTime now, boolean dryRun) {
+    /** {@code lockToken}이 null이면 dry-run이다. */
+    private Result process(LocalDateTime now, String lockToken) {
+        boolean dryRun = lockToken == null;
         LocalDateTime cutoff = now.minusHours(properties.sendWindowHours());
         Tally tally = new Tally();
         tally.expired = dryRun ? query.countPending(cutoff, true) : query.skipExpired(cutoff);
@@ -117,10 +123,14 @@ public class NotificationMailSender {
             for (List<PendingMailRow> rows : groupByUser(query.findPendingRows(userIds, cutoff)).values()) {
                 Outcome outcome;
                 try {
-                    outcome = processUser(rows, dryRun, tally);
+                    outcome = processUser(rows, lockToken, tally);
                 } catch (MailInterruptedException e) {
                     Thread.currentThread().interrupt();
                     return tally.result(StopReason.INTERRUPTED, dryRun);
+                } catch (LockLostException e) {
+                    log.atWarn().addKeyValue("auditEvent", "NOTIFICATION_MAIL_LOCK_LOST")
+                            .log("NOTIFICATION_MAIL_LOCK_LOST stopping before the next send");
+                    return tally.result(StopReason.LOCK_LOST, dryRun);
                 }
                 if (outcome == Outcome.FAILED) {
                     consecutiveFailures++;
@@ -136,7 +146,8 @@ public class NotificationMailSender {
 
     private enum Outcome { SENT, NOTHING_TO_SEND, FAILED }
 
-    private Outcome processUser(List<PendingMailRow> rows, boolean dryRun, Tally tally) {
+    private Outcome processUser(List<PendingMailRow> rows, String lockToken, Tally tally) {
+        boolean dryRun = lockToken == null;
         long userId = rows.get(0).userId();
         tally.users++;
 
@@ -169,8 +180,8 @@ public class NotificationMailSender {
         }
         try {
             MailContent content = composer.compose(toSend);
-            sendWithRetry(rows.get(0).email(), content);
-        } catch (MailInterruptedException e) {
+            sendWithRetry(rows.get(0).email(), content, lockToken);
+        } catch (MailInterruptedException | LockLostException e) {
             throw e;
         } catch (RuntimeException e) {
             boolean retryable = e instanceof MailSendException mse && mse.isRetryable();
@@ -185,9 +196,11 @@ public class NotificationMailSender {
         return Outcome.SENT;
     }
 
-    private void sendWithRetry(String to, MailContent content) {
+    /** 시도마다(재시도 포함) 보내기 직전에 잠금을 확인·연장한다 — 잃었으면 보내지 않고 {@link LockLostException}. */
+    private void sendWithRetry(String to, MailContent content, String lockToken) {
         for (int attempt = 0; ; attempt++) {
             pace();
+            ensureLockOwned(lockToken);
             try {
                 mailSender.send(to, content.subject(), content.htmlBody());
                 return;
@@ -198,6 +211,28 @@ public class NotificationMailSender {
                 sleep(properties.retryBackoffMillis() * (attempt + 1));
             }
         }
+    }
+
+    /**
+     * 잠금이 내 것인지 확인하며 연장한다. Redis 오류로 확인하지 못해도 잃은 것으로 본다 — 그 회원을 FAILED로 두지 않고(메일
+     * 문제가 아니므로) 실행을 멈춘다. 남은 알림은 PENDING으로 남아 다음 실행이 보낸다.
+     */
+    private void ensureLockOwned(String lockToken) {
+        boolean owned;
+        try {
+            owned = lock.renew(lockToken, lockTtl());
+        } catch (RuntimeException e) {
+            log.atWarn().addKeyValue("auditEvent", "NOTIFICATION_MAIL_LOCK_LOST").setCause(e)
+                    .log("NOTIFICATION_MAIL_LOCK_LOST could not renew the lock");
+            throw new LockLostException();
+        }
+        if (!owned) {
+            throw new LockLostException();
+        }
+    }
+
+    private Duration lockTtl() {
+        return Duration.ofMinutes(properties.lockTtlMinutes());
     }
 
     private void pace() {
@@ -265,6 +300,12 @@ public class NotificationMailSender {
 
         Result result(StopReason reason, boolean dryRun) {
             return new Result(reason, dryRun, users, mails, sent, skippedEmailOff, skippedInactiveUser, expired, failed);
+        }
+    }
+
+    private static final class LockLostException extends RuntimeException {
+        LockLostException() {
+            super(null, null, false, false);
         }
     }
 

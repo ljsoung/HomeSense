@@ -40,6 +40,9 @@ class NotificationMailCommandLineRunnerTest {
         when(sender.sendPending(any())).thenReturn(result(StopReason.CONSECUTIVE_FAILURES, false));
         assertThat(runner.execute(List.of("--apply"))).isEqualTo(1);
 
+        when(sender.sendPending(any())).thenReturn(result(StopReason.LOCK_LOST, false));
+        assertThat(runner.execute(List.of("--apply"))).isEqualTo(1);
+
         when(sender.sendPending(any())).thenThrow(new IllegalStateException("redis down"));
         assertThat(runner.execute(List.of("--apply"))).isEqualTo(1);
     }

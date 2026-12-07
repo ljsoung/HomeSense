@@ -3,11 +3,14 @@ package com.jiseong.homesense.batch.notifier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -23,6 +26,7 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import com.jiseong.homesense.batch.notifier.NotificationMailSender.Result;
 import com.jiseong.homesense.batch.notifier.NotificationMailSender.StopReason;
@@ -53,6 +57,7 @@ class NotificationMailSenderTest {
                 new NotificationMailComposer(new FrontendProperties("https://hmss.site"), properties),
                 mailSender, lock, properties, auditLogger);
         when(lock.tryAcquire(any())).thenReturn(Optional.of("token"));
+        when(lock.renew(eq("token"), any())).thenReturn(true);
     }
 
     @Test
@@ -135,7 +140,42 @@ class NotificationMailSenderTest {
 
         assertThat(result.sent()).isEqualTo(1);
         verify(mailSender, times(2)).send(anyString(), anyString(), anyString());
+        verify(lock, times(2)).renew("token", Duration.ofMinutes(120)); // 재시도 전에도 다시 확인한다
         verify(query).markStatus(eq(List.of(11L)), eq(MailStatus.SENT), any(LocalDateTime.class));
+    }
+
+    @Test
+    void 보내기_직전에_잠금을_확인하고_잃었으면_더_보내지_않고_멈춘다() {
+        users(List.of(1L, 2L, 3L));
+        when(query.findPendingRows(List.of(1L, 2L, 3L), CUTOFF)).thenReturn(List.of(
+                row(11, 1, "ACTIVE", true), row(21, 2, "ACTIVE", true), row(31, 3, "ACTIVE", true)));
+        when(lock.renew(eq("token"), any())).thenReturn(true, false); // 두 번째 메일 직전에 잃음
+
+        Result result = sender.sendPending(NOW);
+
+        assertThat(result.stopReason()).isEqualTo(StopReason.LOCK_LOST);
+        assertThat(result.mails()).isEqualTo(1);
+        InOrder order = inOrder(lock, mailSender);
+        order.verify(lock).renew(eq("token"), any());
+        order.verify(mailSender).send(eq("u1@test.com"), anyString(), anyString());
+        verify(mailSender, never()).send(eq("u2@test.com"), anyString(), anyString());
+        verify(mailSender, never()).send(eq("u3@test.com"), anyString(), anyString());
+        verify(query, never()).markStatus(eq(List.of(21L)), any(), any()); // PENDING으로 남는다
+        verify(auditLogger, never()).logNotificationMailFailure(anyLong(), anyInt(), anyBoolean(), any());
+        verify(lock).release("token");
+    }
+
+    @Test
+    void 잠금_연장에서_Redis_오류가_나면_FAILED로_두지_않고_멈춘다() {
+        users(List.of(1L));
+        when(query.findPendingRows(List.of(1L), CUTOFF)).thenReturn(List.of(row(11, 1, "ACTIVE", true)));
+        when(lock.renew(eq("token"), any())).thenThrow(new IllegalStateException("redis down"));
+
+        Result result = sender.sendPending(NOW);
+
+        assertThat(result.stopReason()).isEqualTo(StopReason.LOCK_LOST);
+        verifyNoInteractions(mailSender);
+        verify(query, never()).markStatus(any(), any(), any());
     }
 
     @Test

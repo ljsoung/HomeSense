@@ -19,7 +19,7 @@ import lombok.extern.slf4j.Slf4j;
  * {@code --apply}를 붙여야 실제로 보낸다(정기 스케줄러와 같은 실행 잠금을 쓴다).
  *
  * <p>다른 유지보수 러너와 같이 웹 서버·{@code @Scheduled}를 띄우지 않고, 끝나면 종료 코드를 반환한다 —
- * 성공 0(다른 실행이 잠금을 잡고 있어 건너뜀 포함), 실패 1(최종 실패 연속으로 멈춤, 인터럽트, 예외).
+ * 성공 0(다른 실행이 잠금을 잡고 있어 건너뜀 포함), 실패 1(최종 실패 연속으로 멈춤, 실행 중 잠금을 잃음, 인터럽트, 예외).
  */
 @Slf4j
 @Component
@@ -46,7 +46,7 @@ public class NotificationMailCommandLineRunner implements CommandLineRunner {
             // default를 두지 않는다 — 종료 사유가 늘면 컴파일 에러로 성공/실패 분류를 강제한다.
             return switch (result.stopReason()) {
                 case COMPLETED, ALREADY_RUNNING -> 0;
-                case CONSECUTIVE_FAILURES, INTERRUPTED -> 1;
+                case CONSECUTIVE_FAILURES, INTERRUPTED, LOCK_LOST -> 1;
             };
         } catch (RuntimeException e) {
             log.error("[notification-mail] 실패", e);
