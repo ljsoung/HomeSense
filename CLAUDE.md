@@ -741,7 +741,7 @@ AUTH-03 절 참고)과 같은 원자적 read-then-write 패턴이다. `requestPa
 | 유예 중 같은 이메일 가입 | 없음 | **변경하지 않았다** — 유예 기간(탈퇴 후 N일) 동안 `existsByEmail()`가 WITHDRAWN 행도 세므로 같은 이메일 가입은 "이미 사용 중"(409)으로 응답한다. 방침 2항에 "같은 이메일로 다시 가입하려면 보관 기간이 지나 계정이 파기된 뒤에 가능합니다"를 그대로 적었다 | 요청에서 변경 금지로 못 박은 기존 동작이다. 사용자에게는 불편할 수 있으니(철회 UI가 생기면 "철회 CTA"가 자연스러운 출구가 된다) 이 동작의 UX를 다음에 논의하라. |
 
 **구현 시점에 지킬 것(체크리스트):**
-- [ ] **BAT-NTF-01/BAT-MAIL-01 구현 시** (BAT-NTF-01은 2026-10-06 ACTIVE 회원만 대상으로 구현 완료 — BAT-MAIL-01이 남았다) `status=ACTIVE` 회원만 대상으로 하고(유예 중 WITHDRAWN 계정에 알림 발송 금지), 실행 시간을 05:00 파기와 겹치지 않게 조정한다(`WITHDRAWAL_PURGE_CRON` 또는 알림 스케줄 쪽).
+- [x] **BAT-NTF-01/BAT-MAIL-01 구현 시** (BAT-NTF-01은 2026-10-06, BAT-MAIL-01은 2026-12-07 ACTIVE 회원만 대상으로 구현 완료 — 08:00 실행) `status=ACTIVE` 회원만 대상으로 하고(유예 중 WITHDRAWN 계정에 알림 발송 금지), 실행 시간을 05:00 파기와 겹치지 않게 조정한다(`WITHDRAWAL_PURGE_CRON` 또는 알림 스케줄 쪽).
 - [ ] **AdminService `updateUserStatus`(5단계)가 상태를 `WITHDRAWN`으로 바꿀 때 `withdrawn_at`을 반드시 세팅한다** — `WITHDRAWN`인데 `withdrawn_at`이 NULL이면 파기가 그 행을 영영 건드리지 않고 WARN(`malformedWithdrawn`)만 남긴다. 세팅은 `WithdrawalPolicy.now()`를 쓴다.
 - [x] **`user:status` Redis 필터 도입** — 2026-09-22 완료. withdraw/reactivate는 각각 `UserService.withdraw()`/`AuthService.loginInternal()`에서 키를 갱신한다. purge는 갱신하지 않기로 확정했다(TTL이 유예기간보다 훨씬 짧아 파기 시점엔 이미 자연 만료됨 — 아래 "COM-SEC-01/02 실시간 회원 상태 체크" 절 참고).
 - [ ] **MY-01 탈퇴 확인 모달**에 유예기간(N일)·자동 파기 고지가 있어야 한다(현재 MY-01은 미구현 — 방침과 같은 N을 쓴다).
@@ -1219,7 +1219,8 @@ SCR-DTL-01(단지 상세) 프론트 착수 전 선행 작업이다. 확인에 �
 - **UI정의서 5.5절 MY-04(알림 이력) 응답·"발생 일시": `createdAt` 기준, 미발송 알림도 표시, `sentAt`은 생략될 수 있음(2026-10-06).**
 - 4.6절 BAT-LOD-01: 적재 결과(`LoadResult`)에 영향받은 단지·법정동 집합을 실어 BAT-SCH-01이 BAT-NTF-01에 넘긴다(2026-10-06).
 - 4.9절 BAT-NTF-01: 시그니처 `evaluateAfterLoad(NotificationTriggerContext)`, 처리 로직 D2~D7(아래 "BAT-NTF-01 구현 결정 사항")(2026-10-06).
-- 4.10절 BAT-MAIL-01: "발송 큐 전달" → `sent_at IS NULL` DB 대기열 인계, `email_alert_yn` 처리는 미결(2026-10-06).
+- 4.10절 BAT-MAIL-01: "발송 큐 전달" → `mail_status='PENDING'` DB 대기열 인계, 회원별 한 통, 발송 시점 설정으로 `email_alert_yn` 확인, 발송 기한 48시간, 08:00 별도 스케줄, 시그니처 `Result sendPending(LocalDateTime now)`(2026-12-07, "BAT-MAIL-01 이메일 발송" 절).
+- **테이블정의서 3.5절·8장 `notification.mail_status` 추가(PENDING/SENT/SKIPPED/FAILED, 기본 PENDING), `sent_at` 설명 "이메일 발송 시각, 보내지 않았으면 NULL", 인덱스 `idx_notification_mail_status_created`(2026-12-07).**
 - 4.1절 BAT-SCH-01·6.3/6.4절 흐름: 조합 순회(조기 중단 포함) 직후 BAT-NTF-01 직접 호출, 백필 미호출(2026-10-06).
 - 3.8절 SVC-NTF-01 `updateSettings()`: 요청이 대상 목록(`settings`, 1~200건)이고 한 트랜잭션, 임계치 0~20 정수·세 값 필수·같은 대상 중복 400(`DUPLICATE_NOTIFICATION_TARGET`)·남의 대상 403·없는 대상 404(2026-10-07, "MY-03 백엔드 보강" 절).
 - **테이블정의서 3.5절 `price_change_threshold_pct`: 허용 범위 0~20 정수(API 검증, 컬럼은 DECIMAL(4,1) 그대로)(2026-10-07).**
@@ -1417,7 +1418,7 @@ BAT-SCH-01 조합 순회가 끝나면 `WatchConditionEvaluator.evaluateAfterLoad
 
 | 항목 | 결정 | 근거 | 무효화 조건 |
 | --- | --- | --- | --- |
-| **D1. `notification.sent_at` NULL 허용(설계서·테이블정의서 이탈)** | `sent_at`은 BAT-MAIL-01이 발송 후 채우고 BAT-NTF-01은 비워 둔다. `sent_at IS NULL`이 곧 발송 대기열이다(새 컬럼 없음). 알림 목록은 `created_at DESC, notification_id DESC`로 정렬하고 미발송 알림도 숨기지 않는다. `NotificationResponse`에 `createdAt`(발생 일시)을 추가하고 `sentAt`은 유지한다(미발송이면 null → JSON 키 생략). DDL은 `schema_all.sql`·`testcontainers/withdrawn-user-purge-schema.sql`을 고쳤다. **기존 DB 마이그레이션(배포 단계, 코드리뷰 P1로 추가):** `schema_all.sql`의 CREATE TABLE을 고쳐도 이미 만든 DB는 그대로 NOT NULL이라 알림 INSERT가 전부 거부된다. 저장소에 자동 마이그레이션 도구가 없어 `indexes_v2_1.sql`과 같은 방식으로 `backend/src/main/resources/schema/notification_sent_at_nullable.sql`(재실행 안전)을 두고, 이 커밋이 들어간 백엔드를 기동하기 전에 DB마다 실행한다("명령어" 절). 적용을 잊은 경우에 대비해 `WatchConditionEvaluator`가 평가 전에 `information_schema`로 이 컬럼을 확인하고, NOT NULL이면 원인(적용할 파일 경로)을 담은 예외로 평가를 건너뛴다 — 오케스트레이터가 ERROR로 남기고 흡수하므로 수집은 계속된다. 검증: IT가 NOT NULL로 되돌린 DB에서 예외·알림 0건을 확인한 뒤 실제 마이그레이션 파일을 적용해 알림 5건 생성을 확인한다(사전 점검을 끄면 실패) | 설계서 4.9("이 단계에서 sent_at을 확정하지 않는다")와 테이블정의서(NOT NULL)가 충돌해 단계 간 책임 분리를 따랐다. MY-04 "발생 일시"는 생성 시각이고, 4.10은 발송 최종 실패 알림도 MY-04에 노출한다. 응답 필드를 이름만 바꾸거나 sentAt에 created_at 값을 넣지 않은 이유: 둘 다 뜻이 어긋나거나 프론트를 깬다. **인덱스:** `idx_notification_user_read_sent`는 user_id 범위 조회에만 쓰이고 정렬은 filesort다 — sent_at 정렬이던 때도 is_read가 끼어 같았다(인덱스는 추가하지 않음) | BAT-MAIL-01이 별도 발송 큐 테이블을 쓰게 되면 다시 본다 |
+| **D1. `notification.sent_at` NULL 허용(설계서·테이블정의서 이탈)** | `sent_at`은 BAT-MAIL-01이 발송 후 채우고 BAT-NTF-01은 비워 둔다. `sent_at IS NULL`이 곧 발송 대기열이다(새 컬럼 없음). **[2026-12-07 변경] 대기열은 `mail_status='PENDING'`로 바뀌었다 — "BAT-MAIL-01 이메일 발송" 절.** 알림 목록은 `created_at DESC, notification_id DESC`로 정렬하고 미발송 알림도 숨기지 않는다. `NotificationResponse`에 `createdAt`(발생 일시)을 추가하고 `sentAt`은 유지한다(미발송이면 null → JSON 키 생략). DDL은 `schema_all.sql`·`testcontainers/withdrawn-user-purge-schema.sql`을 고쳤다. **기존 DB 마이그레이션(배포 단계, 코드리뷰 P1로 추가):** `schema_all.sql`의 CREATE TABLE을 고쳐도 이미 만든 DB는 그대로 NOT NULL이라 알림 INSERT가 전부 거부된다. 저장소에 자동 마이그레이션 도구가 없어 `indexes_v2_1.sql`과 같은 방식으로 `backend/src/main/resources/schema/notification_sent_at_nullable.sql`(재실행 안전)을 두고, 이 커밋이 들어간 백엔드를 기동하기 전에 DB마다 실행한다("명령어" 절). 적용을 잊은 경우에 대비해 `WatchConditionEvaluator`가 평가 전에 `information_schema`로 이 컬럼을 확인하고, NOT NULL이면 원인(적용할 파일 경로)을 담은 예외로 평가를 건너뛴다 — 오케스트레이터가 ERROR로 남기고 흡수하므로 수집은 계속된다. 검증: IT가 NOT NULL로 되돌린 DB에서 예외·알림 0건을 확인한 뒤 실제 마이그레이션 파일을 적용해 알림 5건 생성을 확인한다(사전 점검을 끄면 실패) | 설계서 4.9("이 단계에서 sent_at을 확정하지 않는다")와 테이블정의서(NOT NULL)가 충돌해 단계 간 책임 분리를 따랐다. MY-04 "발생 일시"는 생성 시각이고, 4.10은 발송 최종 실패 알림도 MY-04에 노출한다. 응답 필드를 이름만 바꾸거나 sentAt에 created_at 값을 넣지 않은 이유: 둘 다 뜻이 어긋나거나 프론트를 깬다. **인덱스:** `idx_notification_user_read_sent`는 user_id 범위 조회에만 쓰이고 정렬은 filesort다 — sent_at 정렬이던 때도 is_read가 끼어 같았다(인덱스는 추가하지 않음) | BAT-MAIL-01이 별도 발송 큐 테이블을 쓰게 되면 다시 본다 |
 | **프론트 계약 변화 — 같은 PR에서 반영** | 미발송 알림에는 `sentAt` 키가 없다. MY-01 `NotificationPreview`가 `sentAt`으로 시각을 그려, 첫 배치가 알림을 만드는 순간 `formatRelativeTime(undefined)`가 예외를 던져 마이페이지가 깨질 상황이었다(코드리뷰 P1). 그래서 프론트 수정을 이 PR에 넣었다: 시각은 `createdAt`, 한 줄 문구는 `title`, 타입의 `sentAt`은 optional. MY-04도 `createdAt`을 쓴다. 딥링크 필드(`complexId`·`legalDongCd`·`tradeId`)는 이미 응답에 있다 | 처음엔 "알림이 아직 없어 실해 없음"으로 다음 브랜치에 미뤘지만, 그 말은 첫 배치 전까지만 맞다 — 백엔드와 프론트가 같은 머지로 나가야 한다 | — |
 | **D2. "이번 런에 신규 INSERT된 거래" = `trade.created_at >= 런 시작 시각`(설계서 시그니처 이탈)** | 런 시작 시각(초 절삭)을 `BatchExecutionOrchestrator.orchestrate()`가 순회 전에 잡아 `NotificationTriggerContext`로 넘긴다. affected 집합은 설정 조회 범위를 좁히는 데만 쓴다. 시그니처는 `evaluateAfterLoad(NotificationTriggerContext)`(런 시작 시각·KST 런 날짜·단지·법정동 집합) | 청크 커밋을 넘어 신규 trade_id를 메모리에 모을 필요가 없고, 같은 날 재실행해도 이전 런 적재분은 신규가 아니라 중복 알림이 구조적으로 생기지 않는다. upsert의 `ON DUPLICATE KEY UPDATE`는 `created_at`을 건드리지 않는다(코드 확인). **시간 소스(2026-10-06 PR 전 재확인):** trade INSERT 경로는 네이티브 upsert 하나뿐이고, `created_at`은 SQL `NOW()`·DDL 기본값이 아니라 `TradeChunkLoader`가 바인딩하는 JVM 기본 타임존의 `LocalDateTime.now()`다. 그래서 런 시작 시각도 같은 방식으로 잡는다(DB `time_zone`과 무관). 쓰기(Hibernate)와 비교(JdbcTemplate)의 바인딩 경로가 달라도 드라이버가 타임존을 변환하지 않는다는 것을 IT로 확인했다 — JVM KST·컨테이너 DB UTC 상태에서 저장된 `created_at`이 JVM 벽시계와 같고, 적재 SQL을 `NOW()`로 바꾸면 그 IT가 실패한다 — KST Clock으로 잡으면 UTC JVM에서 9시간 어긋나 알림이 0건이 된다. 기준 기간(계약일)만 KST 날짜다 | 적재기 병렬화, 백필 러너가 정규 배치와 동시에 돌 수 있게 되는 경우, `TradeChunkLoader`의 시간 소스를 바꾸는 경우(런 시작 시각도 같이 바꾼다) |
 | affected 집합 전달 | `LoadResult`에 `touchedComplexIds`·`touchedLegalDongCds`를 실었다(캐시 무효화 이벤트와 같은 집합, 4-인자 생성자 유지). 오케스트레이터가 `ingestAndLog`에서 런 단위로 모은다(런마다 초기화) | 이벤트 리스너로 모으면 재매칭·백필도 같은 이벤트를 내 런 경계를 아는 누적기가 따로 필요해진다 | — |
@@ -1440,9 +1441,32 @@ BAT-SCH-01 조합 순회가 끝나면 `WatchConditionEvaluator.evaluateAfterLoad
 | BAT-NTF-01(`batch.notifier`) | 교차 조인 읽기는 notifier 소유 네이티브 쿼리, 쓰기는 notification 엔티티 | `WatchConditionQuery`, `NotificationRepository.save()` |
 | 도메인 서비스 | 다른 도메인 리포지토리 직접 주입 허용, 서비스끼리 순환 호출 금지 | `FavoriteService` → `TradeRepository`·`RegionStatsCalculator` |
 
-**BAT-MAIL-01 미결(구현할 때 정할 것):** (1) `email_alert_yn=false` 설정의 알림을 어떻게 거를지 — 알림에 설정 ID가 없으므로 발송 시점에 (user, 대상)으로 설정을 다시 조회하는 등의 방법을 정한다. (2) 발송 후 `sent_at`을 채우는 갱신과 최종 실패 처리 — NULL로 두면 다음 실행에 다시 보내므로 재시도 상한이 필요하다. (3) 실행 시간은 03:00 수집 체인 뒤, 05:00 파기와 겹치지 않게. (4) **도입 전 누적된 미발송 알림.** 03:00 스케줄이 기본 활성이라 이 백엔드를 배포한 날부터 알림이 `sent_at IS NULL`로 매일 쌓인다 — BAT-MAIL-01을 나중에 붙이면 첫 실행에 몇 주치 알림이 한꺼번에 이메일로 나간다. 다음 중 하나를 설계에 넣는다: 발송 대상을 최근 N일 안에 생성된 알림으로 제한하거나, 도입 시점 이전의 미발송분을 발송하지 않는 것으로 정리한다(예: 도입 배포 때 그 이전 생성분을 발송 제외로 표시). 인앱 이력(MY-04)에는 그대로 남긴다.
+**[처리완료 2026-12-07] 아래 미결 네 가지는 "BAT-MAIL-01 이메일 발송" 절에서 정했다. 발송 대기열은 이제 `sent_at IS NULL`이 아니라 `mail_status='PENDING'`이다.** ~~**BAT-MAIL-01 미결(구현할 때 정할 것):**~~ (1) `email_alert_yn=false` 설정의 알림을 어떻게 거를지 — 알림에 설정 ID가 없으므로 발송 시점에 (user, 대상)으로 설정을 다시 조회하는 등의 방법을 정한다. (2) 발송 후 `sent_at`을 채우는 갱신과 최종 실패 처리 — NULL로 두면 다음 실행에 다시 보내므로 재시도 상한이 필요하다. (3) 실행 시간은 03:00 수집 체인 뒤, 05:00 파기와 겹치지 않게. (4) **도입 전 누적된 미발송 알림.** 03:00 스케줄이 기본 활성이라 이 백엔드를 배포한 날부터 알림이 `sent_at IS NULL`로 매일 쌓인다 — BAT-MAIL-01을 나중에 붙이면 첫 실행에 몇 주치 알림이 한꺼번에 이메일로 나간다. 다음 중 하나를 설계에 넣는다: 발송 대상을 최근 N일 안에 생성된 알림으로 제한하거나, 도입 시점 이전의 미발송분을 발송하지 않는 것으로 정리한다(예: 도입 배포 때 그 이전 생성분을 발송 제외로 표시). 인앱 이력(MY-04)에는 그대로 남긴다.
 
 검증: 단위 `PriceChangeCalculatorTest`(반올림 경계 4.95→5.0, 음수, 임계치 일치, threshold 0에서 0.0 미발송·0.1 발송)·`NotificationTextFormatterTest`(1억, 9,999만원, 10억 5만원, 전세·월세, 층 없음, 200/500자 절단·코드포인트)·`LegalDongHierarchyTest`·`BatchExecutionOrchestratorTest`(적재 집합 전달·런마다 초기화·조기 중단 시 호출·평가 예외 흡수·백필 미호출)·`NotificationControllerTest`(createdAt 직렬화, 미발송 sentAt 키 생략). IT `WatchConditionEvaluatorMariaDbIT` 9건(LIKE 묶음이 갈려도 같은 법정동 집계를 한 번만 셈; 기존 DB에 sent_at 마이그레이션이 없으면 평가를 멈추고 실제 마이그레이션 파일 적용 후 알림 생성; 실제 적재 경로로 들어온 거래가 런 시작 이후 신규로 잡힘 — JVM KST·DB UTC 상태에서 created_at이 JVM 시각으로 저장됨을 확인, 적재 SQL을 `NOW()`로 바꾸면 실패; 기대 알림만 생성·건수·대표 trade_id·딥링크·`sent_at IS NULL`·WITHDRAWN 미생성·해제 제외·기간 밖 거래 제외·시군구 관심 지역 집계, 새 런 재실행 0건, 임계치 미만, 신규거래 끔, 빈 집합, 미발송 알림이 목록에 created_at 순으로). 변형 검증: 신규 거래 쿼리의 `created_at >= 런 시작`을 빼면 3건, `status = 'ACTIVE'`를 빼면 3건 실패한다. `./gradlew test` 672건, `./gradlew integrationTest` 99건(19개 클래스, 건너뜀 0) 전부 통과(2026-10-06, 기존 DB 마이그레이션·prefix 묶음 중복 IT 포함). 그 IT의 컨테이너 DB 타임존은 UTC-10으로 고정해 JVM 타임존(KST·UTC)과 항상 다르게 둔다.
+
+### BAT-MAIL-01 이메일 발송 (2026-12-07, `feature/backend/notification-mail`)
+
+BAT-NTF-01이 만든 대기 알림을 SES로 보낸다(FR-6.3). HTTP API가 아니라 배치다 — 정기 스케줄러(`batch.scheduler.NotificationMailScheduler`)와 수동 러너(`send-notification-mail` 프로필)가 같은 처리기(`batch.notifier.NotificationMailSender`)를 부른다. 확인 문서: 프로그램설계서 v2.1.1 4.10절(Downloads 사본, `docs/specs/` 없음). 결정 1~4는 지성 확인(2026-12-07).
+
+| 항목 | 결정 | 근거 | 무효화 조건 |
+| --- | --- | --- | --- |
+| **1. 회원별로 묶어 한 통(설계서 이탈)** | 한 실행에서 같은 회원의 대기 알림을 메일 한 통에 나열한다. 제목 `[HomeSense] 관심 매물·지역 알림 {n}건`, 항목은 알림 title(링크)·message·생성 시각, 20건(`max-items-per-mail`)을 넘으면 "외 N건"과 알림 이력 링크 — 나열하지 않은 것도 SENT로 본다. 끝에 알림 이력·알림 설정 링크와 "대상별 이메일 알림을 끄세요" 안내. 문구는 BAT-NTF-01의 title·message 그대로라 유형별 템플릿은 두지 않는다(`NotificationMailComposer`, 데이터 문구는 HTML 이스케이프). 항목 링크는 MY-04 D1과 같은 규칙(단지 → `/complexes/{id}`, 지역 → `/search?regionCode=`, 없음 → `/notifications`) | 설계서 4.10절은 알림별 발송인데, 관심 대상 10곳이 같은 날 움직이면 10통이 간다. 메일 수·SES 쿼터가 줄고 스팸처럼 보이지 않는다 | 알림별 즉시 발송(실시간 푸시 등)이 요구되면 |
+| **2. 처리 상태 컬럼 `notification.mail_status`(테이블정의서 이탈)** | `VARCHAR(10) NOT NULL DEFAULT 'PENDING'`, CHECK `PENDING/SENT/SKIPPED/FAILED`(`ck_notification_mail_status`), 인덱스 `idx_notification_mail_status_created(mail_status, created_at)`. 대기열 = PENDING. `sent_at`은 실제로 보낸 시각만(SKIPPED·FAILED는 NULL). 상태 갱신은 모두 `mail_status='PENDING'` 조건부 UPDATE(JDBC). API 응답(`NotificationResponse`)에는 싣지 않았다. DDL: `schema_all.sql`, IT 픽스처 `withdrawn-user-purge-schema.sql`, 기존 DB용 `schema/notification_mail_status.sql`(재실행 안전 — `ADD COLUMN IF NOT EXISTS`, sent_at 있는 행은 SENT로, `DROP CONSTRAINT IF EXISTS` 후 다시 추가, `CREATE INDEX IF NOT EXISTS`). 엔티티가 매핑하므로 적용하지 않은 DB에서는 기동이 막힌다(`ddl-auto=validate`) | sent_at만으로는 이메일 끔·탈퇴 회원·최종 실패를 대기열에서 뺄 수 없어 매 실행 다시 처리된다. sent_at을 "처리 완료"로 바꿔 쓰면 보냈는지 알 수 없다 | 발송 이력을 별도 테이블(발송 큐)로 옮기면 |
+| 이메일 수신 여부 | 알림에 설정 ID가 없어 발송 시점에 다시 찾는다: 관심 매물 알림은 (회원, complex_id) → favorite_property → 설정, 관심 지역 알림은 complex_id 없이 (회원, legal_dong_cd) → favorite_region → 설정(BAT-NTF-01 D7). 둘 다 (회원, 대상) UNIQUE라 많아야 한 행. 설정이 없으면(관심 해제로 CASCADE 삭제) 꺼진 것으로 본다. 꺼진 알림만 SKIPPED, 같은 회원의 나머지는 보낸다 | 알림이 생긴 뒤 이메일을 끄면 그 알림도 보내지 않는 것이 사용자 의도와 맞다 | 알림에 설정 ID를 싣게 되면 그것으로 바꾼다 |
+| 회원 상태 | ACTIVE가 아니면(WITHDRAWN·SUSPENDED) 그 회원의 대기 알림 전부 SKIPPED | 설계서 4.10절 "탈퇴 회원 스킵", 정지 회원도 같다 | — |
+| **3. 실행 시각 — 별도 스케줄 08:00 KST** | `homesense.notification-mail.cron`(환경변수 `NOTIFICATION_MAIL_CRON`, 기본 `0 0 8 * * *`). `enabled`(환경변수 `NOTIFICATION_MAIL_ENABLED`, 기본 true)가 false면 스케줄러 빈이 없다 — 로컬·테스트 프로필은 끈다. 예외는 스케줄러가 흡수하고 `logBatchFailure` | 03:00 수집 런 끝에 붙이면 메일이 새벽 3~4시에 온다. 떼어 두면 수집 런이 실패해도 쌓인 알림은 나가고 05:00 파기와도 겹치지 않는다(설계서 6.3절 순서와는 다르다) | — |
+| **4. 발송 기한 — 생성 후 48시간** | `send-window-hours`(기본 48). 실행 시작에 그보다 오래된 PENDING을 일괄 SKIPPED로 정리하고 보내지 않는다. 기준 시각은 `LocalDateTime.now()`(created_at의 JPA auditing과 같은 소스, BAT-NTF-01 D2와 같은 이유) | 실행을 하루 놓쳐도 다음 날 보내고, 도입 전에 쌓인 알림이 첫 실행에 한꺼번에 나가지 않는다. MY-04 이력에는 그대로 남는다 | — |
+| 재시도·실패 | `MailSender`가 SES·SDK 예외를 `MailSendException(retryable)`로 감싼다(`SesMailSender` — 네트워크·throttling·5xx는 재시도 가능, 검증되지 않은 주소 등 4xx는 불가). 재시도 가능하면 같은 실행 안에서 2회(`max-retries`, 간격 2초 × 시도 수)까지 다시 보내고, 끝내 실패하면 그 메일의 알림을 FAILED로 두고 `AuditLogger.logNotificationMailFailure(userId, 건수, retryable, e)`(주소는 남기지 않음). FAILED는 다시 보내지 않는다. 최종 실패 회원이 5명(`max-consecutive-failures`) 연달아 나오면 SES 설정 오류·장애로 보고 그 실행을 멈춘다 — 남은 알림은 PENDING으로 다음 실행이 보낸다. 성공하면 연속 수를 다시 센다 | 설계서 4.10절 "재시도 최대 2회, 최종 실패 시 로깅, 레코드 유지". 연속 실패 중단은 BAT-GEO-01과 같은 방어다. AUTH-03 `PasswordResetNotifier`는 RuntimeException을 삼키므로 예외 타입 변경의 영향이 없다 | — |
+| 발송 간격 | 메일 사이 최소 1000ms(`send-interval-millis`, 환경변수 `NOTIFICATION_MAIL_SEND_INTERVAL_MILLIS`) | SES 샌드박스는 초당 1통이다 | SES 프로덕션 액세스를 받으면 계정의 초당 한도에 맞춰 줄인다 |
+| 중복 발송 방지 | 실행 전체를 Redis 잠금 `notification-mail:lock`(SET NX, TTL 120분, 실행마다 새 토큰, 내 토큰일 때만 Lua로 삭제)으로 직렬화한다. 잡혀 있으면 아무것도 하지 않는다(`ALREADY_RUNNING`). Redis를 쓸 수 없으면 그 실행은 보내지 않는다. 보내는 동안 DB 트랜잭션을 잡지 않고, 회원마다 보낸 뒤 조건부 UPDATE(자동 커밋) — 보낸 뒤 상태 갱신 전에 죽으면 다음 실행이 한 번 더 보낸다(기한 안일 때) | 수동 러너(별도 JVM)와 08:00 스케줄, 다중 인스턴스가 겹치면 조건부 UPDATE만으로는 메일이 두 번 나간다. 늦게 보내는 쪽이 중복 발송보다 낫다 | — |
+| 순회 | 대기 알림이 있는 회원 ID를 100명(`user-chunk-size`)씩 keyset으로 읽고, 그 회원들의 기한 안 대기 알림을 한 쿼리로 읽는다(`NotificationMailQuery`, 네이티브 SQL — BAT-NTF-01 D11과 같이 batch.notifier 소유). keyset이 앞으로만 가므로 dry-run(상태를 안 바꿈)에서도 끝난다 | — | — |
+| 수동 실행 | `--spring.profiles.active=local,send-notification-mail`(웹 서버·스케줄링 없음). 기본 dry-run — 보내지도 상태를 바꾸지도 잠금을 잡지도 않고 메일 수·알림 수·건너뛸 수·기한 정리 수를 센다(재시도 불가 실패는 알 수 없어 보냈을 것으로 센다). `--apply`로 보낸다. 종료 코드: COMPLETED·ALREADY_RUNNING 0, CONSECUTIVE_FAILURES·INTERRUPTED·예외 1 | 다른 유지보수 러너와 같은 방식 | — |
+| 메서드 시그니처(설계서 이탈) | 설계서 `void sendPending(List<Notification>)` 대신 `Result sendPending(LocalDateTime now)` — 처리기가 대기열을 직접 읽고 결과(StopReason, 회원·메일·SENT·SKIPPED 사유별·기한 정리·FAILED 수)를 돌려준다. 실행마다 구조화 로그 `NOTIFICATION_MAIL_RUN` 1줄 | 회원 단위 묶음·keyset 순회를 처리기 안에서 해야 한다 | — |
+
+**운영 전 확인:** (1) SES 샌드박스에서는 검증된 수신자에게만 간다 — 그 밖의 회원은 4xx로 FAILED가 되고, 5명 연달아면 실행이 멈춘다. 실가입을 받기 전에 SES 프로덕션 액세스를 신청한다. (2) 발신 주소(`AWS_SES_SENDER_ADDRESS`)·도메인(SPF/DKIM) 검증. (3) 기존 DB에 `notification_mail_status.sql` 적용. **로컬 DB(3307)는 2026-12-07 적용했다** — 그때 확인하니 BAT-NTF-01의 `notification_sent_at_nullable.sql`도 적용돼 있지 않아(sent_at NOT NULL, 알림 0행) 두 파일을 순서대로 적용했고, 이 브랜치 백엔드가 `ddl-auto=validate`로 기동됨을 확인했다.
+
+검증: 단위 `NotificationMailComposerTest`(5 — 제목 건수, 링크 3종, HTML 이스케이프, message 없음, 나열 상한 "외 N건"), `NotificationMailSenderTest`(12 — 잠금 잡힘, 기한 정리 후 회원별 한 통, 이메일 끔 일부·전부, ACTIVE 아님, 재시도 후 성공, 재시도 소진 FAILED+감사 로그, 재시도 불가 1회, 연속 실패 중단·성공 시 재계산, 예외에도 잠금 해제, dry-run), `NotificationMailCommandLineRunnerTest`(2), `SesMailSenderTest`(재시도 가능/불가 분류). IT `NotificationMailMariaDbIT`(5, Testcontainers MariaDB+Redis, `MailSender` 목 — 관심 매물 켬·관심 지역 끔·관심 해제 단지·탈퇴 회원·기한 지남·SES 거부가 섞인 픽스처에서 메일 2통과 알림별 상태·sent_at, 재실행 0건, 잠금이 잡혀 있으면 미발송·남의 잠금 보존, dry-run 무변경, 기존 DB 마이그레이션 두 번 실행 후 컬럼·CHECK·인덱스·SENT 보정)), `SchemaAllValidateMariaDbIT`(mail_status 컬럼·CHECK·인덱스 15개). 변형 검증: 설정이 없을 때 기본값을 FALSE→TRUE로 바꾸면 IT 2건 실패. `./gradlew test` 918건, `./gradlew integrationTest` 148건(27개 클래스, 건너뜀 0) 통과(2026-12-07). **실제 발송(2026-12-07, 로컬, SES 프로덕션 액세스 승인 후):** 로컬 회원 1에 관심 매물(개포주공7단지)·관심 지역(반포동)과 실제 거래로 만든 NEW_TRADE 알림 2건을 넣고 `send-notification-mail` 러너 dry-run(메일 1통·알림 2건) → `--apply` → SES 수락, 두 알림 SENT·sent_at 기록. 첫 `--apply`는 로컬 Redis 컨테이너가 꺼져 있어 잠금을 잡지 못하고 아무것도 보내지 않았다(설계대로). 로컬 프로필이라 메일 속 링크는 `http://localhost:5173`을 가리킨다.
 
 ### 외부연동 설정(COM-CFG-01)
 프로그램 설계서는 `ExternalApiProperties` 하나에 `getDataGoKrServiceKey()`/`getKakaoApiKey()`/`getJwtSecret()` 세 메서드를 두는 단일 클래스로 정의하지만, 실제 구현은 이미 각 도메인이 소유한 `@ConfigurationProperties` 레코드로 나뉘어 있습니다 — 설계서보다 먼저 BAT-CLC-01(`DataGoKrProperties`)과 COM-SEC-01/02(`JwtProperties`)가 구현되며 이미 굳어진 구조라, COM-CFG-01 시점에 하나로 합치지 않고 그대로 두었습니다. 새로 코드를 짤 때는 이 구조를 따르세요.
@@ -3430,7 +3454,7 @@ text/html`(index.html 본문)을 돌려주면 `pageerror`가 정확히 재현된
 | └ BAT-GEO-01 지오코딩(수집 런 끝) | 03:00 런 안 | 켜짐 — `GEOCODING_SCHEDULED_ENABLED` 기본 true | `GEOCODING_SCHEDULED_ENABLED=false` |
 | └ BAT-NTF-01 알림 평가(수집 런 끝) | 03:00 런 안 | 켜짐 — 항상(수집 런과 같이) | 수집을 끄면 같이 꺼짐 |
 | BAT-USR-01 탈퇴 계정 파기(`WithdrawnUserPurgeScheduler`) | 매일 05:00(`WITHDRAWAL_PURGE_CRON`) | 켜짐 — `WITHDRAWAL_PURGE_ENABLED` 기본 true, 유예 `WITHDRAWAL_GRACE_DAYS` 기본 7(방침 `withdrawalGraceDays`와 같음) | `WITHDRAWAL_PURGE_ENABLED=false`. 로컬 프로필은 false |
-| BAT-MAIL-01 이메일 발송 | — | 미구현 | — |
+| BAT-MAIL-01 알림 메일(`NotificationMailScheduler`) | 매일 08:00(`NOTIFICATION_MAIL_CRON`) | 켜짐 — `NOTIFICATION_MAIL_ENABLED` 기본 true. SES 샌드박스면 검증된 수신자만 받는다 | `NOTIFICATION_MAIL_ENABLED=false`. 로컬 프로필은 false |
 
 **운영 필수 환경변수(`application-prod.properties`와 기본 `application.properties`의 `${...}`, 값은 적지 않음):**
 
@@ -3454,10 +3478,11 @@ text/html`(index.html 본문)을 돌려주면 `pageerror`가 정확히 재현된
 | `GEOCODING_DAILY_LIMIT` / `GEOCODING_REQUEST_INTERVAL_MILLIS` / `GEOCODING_SCHEDULED_ENABLED` | 지오코딩 호출 상한·간격·정기 실행 | 선택(기본 10000 / 100 / true) — 상한은 카카오 콘솔 일일 한도 확인 후 | 정수 |
 | `COMPLEX_MAP_MAX_RESULTS` | 지도 마커 상한 | 선택(기본 500) | 정수 |
 | `NOTIFICATION_HISTORY_RETENTION_MONTHS` | 알림 이력 조회 기간 — 프론트 안내 문구와 같아야 한다 | 선택(기본 6) | 정수 |
+| `NOTIFICATION_MAIL_ENABLED` / `NOTIFICATION_MAIL_CRON` / `NOTIFICATION_MAIL_SEND_INTERVAL_MILLIS` | 알림 메일 정기 발송·시각·메일 간격 | 선택(기본 true / `0 0 8 * * *` / 1000) — 간격은 SES 프로덕션 액세스 후 줄인다 | — |
 
 운영 프로필은 `SPRING_PROFILES_ACTIVE=prod`로 켠다(기본 `application.properties`가 `spring.profiles.active=local`). **인프라 작업에서 확인할 것:** (1) JDBC URL의 `useSSL=true`가 MariaDB Connector/J 3.x에서 RDS 인증서로 실제 TLS 검증까지 하는지(`sslMode` 옵션), (2) ElastiCache가 전송 중 암호화를 쓰면 `spring.data.redis.ssl.enabled=true`가 필요하다(지금 설정 없음), (3) 백엔드 배포 전 `VITE_API_BASE_URL`(프론트)을 API 도메인으로 설정.
 
-**배포 체크리스트에서 새 DB에는 해당 없는 것:** 기존 DB 마이그레이션 3건(위 "스키마 기준" 행), 정수가 아닌 임계치 보정(SCR-MY-03 절 — 로컬 DB 0건).
+**배포 체크리스트에서 새 DB에는 해당 없는 것:** 기존 DB 마이그레이션 4건(위 "스키마 기준" 행 + `notification_mail_status.sql`, 2026-12-07), 정수가 아닌 임계치 보정(SCR-MY-03 절 — 로컬 DB 0건).
 
 ## 명령어
 
@@ -3488,6 +3513,8 @@ mysql -u root homesense < backend/src/main/resources/schema/indexes_v2_1.sql
 # 기존 DB 마이그레이션(재실행 안전) — 자동 마이그레이션 도구가 없으므로, 해당 커밋이 들어간 백엔드를 기동하기 전에 DB마다 실행한다
 #   BAT-NTF-01(2026-10-06): notification.sent_at NULL 허용. 빠지면 알림 INSERT가 전부 거부된다(평가기가 확인 후 건너뜀)
 mysql -u root homesense < backend/src/main/resources/schema/notification_sent_at_nullable.sql
+#   BAT-MAIL-01(2026-12-07): notification.mail_status 추가. 빠지면 백엔드가 기동하지 않는다(ddl-auto=validate)
+mysql -u root homesense < backend/src/main/resources/schema/notification_mail_status.sql
 
 # complex.legal_dong_cd 백필 — 단지를 (재)적재한 뒤마다 실행. 기본 dry-run이고 --apply를 붙여야 쓴다.
 # 웹 서버·스케줄러 없이 돌고 종료 코드를 반환한다. 운영 절차: docs/runbook-complex-legal-dong-backfill.md
@@ -3498,6 +3525,10 @@ mysql -u root homesense < backend/src/main/resources/schema/notification_sent_at
 # --apply가 카카오 쿼터를 쓴다(단지당 1회). --limit=N으로 표본만. 운영 절차: runbook 10절
 ./gradlew bootRun --args='--spring.profiles.active=local,backfill-geocoding'                      # dry-run
 ./gradlew bootRun --args='--spring.profiles.active=local,backfill-geocoding --apply --limit=20'   # 표본
+
+# 알림 메일 수동 발송(BAT-MAIL-01) — 기본 dry-run(보내지 않고 셈). --apply가 SES로 실제 발송한다(정기 08:00과 같은 잠금)
+./gradlew bootRun --args='--spring.profiles.active=local,send-notification-mail'
+./gradlew bootRun --args='--spring.profiles.active=local,send-notification-mail --apply'
 ```
 
 ## UNIQUE 제약 동시성 회귀 테스트 원칙
