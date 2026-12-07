@@ -253,8 +253,9 @@ NULL로 되돌린 뒤 실행한다.
    ```bash
    mysql -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USERNAME" -p homesense < backend/src/main/resources/schema/location_precision_varchar12.sql
    ```
-1. 카카오 개발자 콘솔 [통계] > [쿼터]에서 일일 한도와 오늘 사용량을 확인하고, 그보다 낮게 `GEOCODING_DAILY_LIMIT`을
-   정한다(기본 10000). 이 상한은 러너와 03:00 정기 런이 Redis 카운터 `geo:calls:{yyyyMMdd}` 하나로 같이 센다.
+1. 카카오 개발자 콘솔 [통계] > [쿼터]에서 이번 달 사용량을 확인한다(쿼터는 월 300만 건, 2026-12-07 확인). 일일 상한
+   `GEOCODING_DAILY_LIMIT`은 기본 50000이라 첫 백필(약 2.5만~2.7만 회)이 하루에 끝난다 — 이번 달 남은 쿼터가 그보다 적을 때만
+   낮춘다. 이 상한은 러너와 03:00 정기 런이 Redis 카운터 `geo:calls:{yyyyMMdd}` 하나로 같이 센다.
 2. dry-run(카카오 호출 없음) — 정제 가능 건수와 지번 없는 단지 표본을 확인한다.
    ```bash
    java -jar homesense.jar --spring.profiles.active=prod,backfill-geocoding
