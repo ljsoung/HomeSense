@@ -8,7 +8,9 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.Map;
@@ -31,6 +33,7 @@ import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.MariaDBContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -39,6 +42,7 @@ import com.jiseong.homesense.batch.notifier.NotificationMailSender.Result;
 import com.jiseong.homesense.batch.notifier.NotificationMailSender.StopReason;
 import com.jiseong.homesense.common.mail.MailSendException;
 import com.jiseong.homesense.common.mail.MailSender;
+import com.jiseong.homesense.notification.service.NotificationService;
 import com.jiseong.homesense.support.RedisContainerSupport;
 import com.jiseong.homesense.user.service.WithdrawalTestSeed;
 
@@ -95,6 +99,10 @@ class NotificationMailMariaDbIT extends RedisContainerSupport {
     private StringRedisTemplate redis;
     @Autowired
     private DataSource dataSource;
+    @Autowired
+    private NotificationService notificationService;
+    @Autowired
+    private TransactionTemplate transactionTemplate;
     @MockitoBean
     private MailSender mailSender;
 
@@ -202,6 +210,35 @@ class NotificationMailMariaDbIT extends RedisContainerSupport {
                 .isZero();
     }
 
+    /**
+     * 읽음 처리(SVC-NTF-01.markAsRead, JPA 더티 체킹)가 배치보다 먼저 알림을 읽고 배치가 SENT로 바꾼 뒤에 커밋해도,
+     * 배치가 쓴 mail_status·sent_at을 읽어 둔 옛 값(PENDING·NULL)으로 덮지 않아야 한다 — 덮으면 다음 실행이 다시 보낸다.
+     * 배치 갱신은 트랜잭션에 묶이지 않은 별도 커넥션으로 흉내 낸다(실제 배치도 자동 커밋 JDBC다).
+     */
+    @Test
+    void 읽음_처리는_그사이_배치가_쓴_발송_상태를_덮지_않는다() {
+        transactionTemplate.executeWithoutResult(status -> {
+            notificationService.markAsRead(userIdOf(a1), a1); // 엔티티를 PENDING·sent_at NULL 상태로 읽어 둔다
+            try (Connection other = dataSource.getConnection()) {
+                other.setAutoCommit(true);
+                try (PreparedStatement ps = other.prepareStatement(
+                        "UPDATE notification SET mail_status = 'SENT', sent_at = ? WHERE notification_id = ?")) {
+                    ps.setObject(1, NOW);
+                    ps.setLong(2, a1);
+                    assertThat(ps.executeUpdate()).isEqualTo(1);
+                }
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        }); // 여기서 읽음 처리가 flush·커밋된다
+
+        Map<String, Object> row = jdbc.queryForMap(
+                "SELECT is_read, mail_status, sent_at FROM notification WHERE notification_id = ?", a1);
+        assertThat(row.get("is_read")).isEqualTo(true);
+        assertThat(row.get("mail_status")).isEqualTo("SENT");
+        assertThat(row.get("sent_at")).isNotNull();
+    }
+
     @Test
     void 기존_DB_마이그레이션은_재실행해도_같은_스키마를_만들고_보낸_행은_SENT로_바꾼다() {
         jdbc.execute("ALTER TABLE notification DROP CONSTRAINT ck_notification_mail_status");
@@ -245,6 +282,10 @@ class NotificationMailMariaDbIT extends RedisContainerSupport {
             return ps;
         }, keys);
         return keys.getKey().longValue();
+    }
+
+    private long userIdOf(long notificationId) {
+        return jdbc.queryForObject("SELECT user_id FROM notification WHERE notification_id = ?", Long.class, notificationId);
     }
 
     private void assertStatus(long notificationId, String status, boolean sent) {
