@@ -62,6 +62,7 @@ public class BackfillCommandLineRunner implements CommandLineRunner {
     private static final DateTimeFormatter DEAL_YMD_FORMATTER = DateTimeFormatter.ofPattern("yyyyMM");
     private static final String CODE_ARG_PREFIX = "--code=";
     private static final String MONTH_ARG_PREFIX = "--month=";
+    private static final String ALL_CODES_ARG = "--all-codes";
 
     private final LegalDistrictCodeRepository legalDistrictCodeRepository;
     private final BatchLogRepository batchLogRepository;
@@ -80,7 +81,11 @@ public class BackfillCommandLineRunner implements CommandLineRunner {
                 .map(month -> YearMonth.parse(month, DEAL_YMD_FORMATTER))
                 .collect(Collectors.toList());
 
-        List<String> targetCodes = singleCode.map(List::of).orElseGet(this::resolveNewlyActivatedSggCds);
+        // --all-codes: 활성 코드 전체. 데이터를 옮기기 전, 정규 런의 재수집 범위(전월세 2개월) 밖으로 밀려난
+        // 달을 한꺼번에 채울 때 쓴다(2026-12-07 운영 첫 배포 — 로컬 데이터가 9월에서 끝나 전월세 9·10월이 비었다).
+        List<String> targetCodes = argList.contains(ALL_CODES_ARG)
+                ? legalDistrictCodeRepository.findDistinctActiveSggCd()
+                : singleCode.map(List::of).orElseGet(this::resolveNewlyActivatedSggCds);
         List<YearMonth> targetMonths = explicitMonths.isEmpty() ? resolveBackfillMonths() : explicitMonths;
 
         log.info("BAT-SCH-01 백필 시작: 대상 코드 {}건={}, 대상 월 {}건={}",
