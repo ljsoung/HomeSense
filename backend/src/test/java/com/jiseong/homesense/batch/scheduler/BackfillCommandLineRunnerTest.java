@@ -3,6 +3,7 @@ package com.jiseong.homesense.batch.scheduler;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.YearMonth;
@@ -72,6 +73,20 @@ class BackfillCommandLineRunnerTest {
         ArgumentCaptor<List<String>> codesCaptor = ArgumentCaptor.forClass(List.class);
         verify(orchestrator).orchestrateBackfill(codesCaptor.capture(), anyList());
         assertThat(codesCaptor.getValue()).containsExactly("41591");
+    }
+
+    @Test
+    void all_codes_인자를_주면_batch_log와_무관하게_활성코드_전체를_대상으로_삼는다() {
+        when(legalDistrictCodeRepository.findDistinctActiveSggCd()).thenReturn(List.of("11110", "41591"));
+
+        runner.run("--all-codes", "--month=202609", "--month=202610");
+
+        ArgumentCaptor<List<String>> codesCaptor = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<List<YearMonth>> monthsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(orchestrator).orchestrateBackfill(codesCaptor.capture(), monthsCaptor.capture());
+        assertThat(codesCaptor.getValue()).containsExactly("11110", "41591");
+        assertThat(monthsCaptor.getValue()).containsExactly(YearMonth.of(2026, 9), YearMonth.of(2026, 10));
+        verifyNoInteractions(batchLogRepository);
     }
 
     @Test

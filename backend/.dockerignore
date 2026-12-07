@@ -1,0 +1,3 @@
+# jar만 이미지에 넣는다 — backend/.env 같은 로컬 시크릿이 섞이지 않게 한다.
+**
+!build/libs/*-SNAPSHOT.jar
