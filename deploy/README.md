@@ -81,6 +81,8 @@ sudo bash /opt/homesense/deploy/render-env.sh
 
 `bootstrap.sh` 끝에 `docker compose version`, 메모리(swap 2GB 포함), 디스크가 나온다.
 
+Session Manager 접속을 확인했으면 **보안 그룹의 22번(SSH) 인바운드 규칙을 삭제한다** — EC2 콘솔 → 인스턴스 → 보안 탭 → 보안 그룹 → 인바운드 규칙 편집 → 포트 22 행 삭제 → 규칙 저장. 남는 인바운드는 80/443뿐이어야 한다.
+
 ## 5. 데이터 이관 (첫 03:00 배치 전에 끝낸다)
 
 회원 관련 테이블(user·refresh_token·favorite_*·recent_view·notification*·search_log)은 옮기지 않는다.
