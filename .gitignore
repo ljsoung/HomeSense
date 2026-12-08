@@ -2,11 +2,6 @@
 .env
 .env.*
 !.env.example
-
-application-local.yml
-application-local.yaml
-application-local.properties
-application-prod.properties
 application-secret.yml
 application-secret.yaml
 
@@ -61,6 +56,7 @@ build/
 *.sql
 !schema_all.sql
 !**/schema/*.sql
+!**/testcontainers/*.sql
 dump.sql
 *.dump
 
@@ -75,4 +71,7 @@ coverage/
 *.exec
 htmlcov/
 
-CLAUDE.md
+### === 로컬 AI 도구 설정(Codex) === ###
+# Codex용 로컬 설정과 가이드 — 저장소에 올리지 않는다(CLAUDE.md는 추적한다).
+/.codex/
+/AGENTS.md

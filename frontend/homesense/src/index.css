@@ -1,0 +1,42 @@
+@import 'tailwindcss';
+@import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
+
+@theme {
+  --font-sans: 'Pretendard Variable', 'Pretendard', system-ui, sans-serif;
+  --color-brand: #0f5c54;
+  /*
+   * 보조 글자색(설명·메타·캡션·placeholder). Figma의 #99a1af는 흰 바탕 2.60:1이라 WCAG 1.4.3(4.5:1)에 못 미쳐 이 값으로 바꿨다
+   * (흰 바탕 4.84:1). #f3f4f6·#eef3f8·#e5e7eb 같은 회색 바탕 위에서는 이 값도 4.5:1에 못 미치니 그런 자리는 #4a5565를 쓴다.
+   * 아이콘만 있는 버튼·장식 아이콘은 비텍스트라 이 토큰을 쓰지 않는다. CLAUDE.md "글자 대비" 절.
+   */
+  --color-muted: #6a7282;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  color-scheme: light;
+}
+
+/* 드론 항공뷰 배경의 은은한 Ken Burns 효과 — 부모의 overflow-hidden이 확대분을 잘라내 카드 레이아웃엔 영향이 없다. */
+@keyframes aerial-pan {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(-1.5%, -1%, 0);
+  }
+  100% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+.animate-aerial-pan {
+  animation: aerial-pan 26s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-aerial-pan {
+    animation: none;
+  }
+}
