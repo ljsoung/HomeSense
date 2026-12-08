@@ -4,23 +4,18 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
-import com.jiseong.homesense.user.entity.UserStatus;
-
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 회원 상태 변경이 커밋된 뒤 {@code user:status:{userId}}를 DB와 맞춘다.
+ * 회원 상태 변경이 커밋된 뒤 {@code user:status:{userId}}를 무효화한다(키 삭제 + 세대 증가 — {@link UserStatusCacheService#invalidate}).
  *
- * <p><b>ACTIVE로 바뀌면 캐시를 지운다(쓰지 않는다).</b> 탈퇴 직후(캐시 TTL 30분 안) 철회하면 탈퇴가 남긴 WITHDRAWN이 캐시에
- * 남아, {@link UserStatusResolver}는 캐시 히트라 DB를 다시 보지 않고 새로 발급한 토큰까지 막았다. 커밋 뒤에 지우는 이유: 커밋
- * 전에 지우면 그 사이 다른 요청이 아직 커밋되지 않은 DB(WITHDRAWN)를 읽어 {@code setIfAbsent}로 다시 채울 수 있다. ACTIVE를
- * 직접 쓰지 않는 이유는 "COM-SEC-01/02 실시간 회원 상태 체크" 절의 비대칭과 같다 — 지우면 판단을 DB에 맡겨 다른 쓰기와 경합하지
- * 않는다.
+ * <p><b>상태 값을 쓰지 않고 지우기만 한다.</b> 커밋 뒤 콜백은 행 잠금이 풀린 뒤라 커밋 순서대로 온다는 보장이 없다. 처음엔 탈퇴 콜백이
+ * WITHDRAWN을 다시 썼는데, 그 콜백이 늦어지면 뒤이은 철회의 삭제가 끝난 다음에 WITHDRAWN을 되살려 철회한 회원의 새 토큰이 TTL까지
+ * 막혔다(코드리뷰 P2). 지우기는 순서와 무관해 판단이 항상 DB로 돌아가고, 세대 증가가 커밋 전에 DB를 읽은 캐시 미스 복구의 늦은
+ * 쓰기를 막는다({@link UserStatusResolver}).
  *
- * <p><b>WITHDRAWN 등 제한 상태는 커밋 뒤 한 번 더 쓴다.</b> 탈퇴는 커밋 전에도 캐시를 쓴다(Redis 실패 시 탈퇴 전체 롤백 —
- * UserService.withdraw). 그런데 이제 철회가 캐시를 지우므로, 철회 직후 같은 회원의 탈퇴가 겹치면 철회의 삭제가 탈퇴의 커밋 전
- * 쓰기를 지우고, 탈퇴 커밋 전에 DB(ACTIVE)를 읽은 요청이 ACTIVE를 채울 수 있다. 커밋 뒤 무조건 쓰기가 그 값을 덮는다.
+ * <p>커밋 전에 지우지 않는 이유: 그 사이 다른 요청이 아직 커밋되지 않은 DB를 읽어 다시 채울 수 있다(세대도 이미 올라간 뒤라 막지 못한다).
  *
  * <p>실패는 흡수한다(WARN) — 상태 변경과 토큰 발급은 이미 커밋됐다. 이 경우 캐시가 TTL까지 이전 값일 수 있다.
  */
@@ -34,14 +29,10 @@ public class UserStatusCacheListener {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onStatusChanged(UserStatusChangedEvent event) {
         try {
-            if (event.status() == UserStatus.ACTIVE) {
-                userStatusCacheService.evict(event.userId());
-            } else {
-                userStatusCacheService.setStatus(event.userId(), event.status());
-            }
+            userStatusCacheService.invalidate(event.userId());
         } catch (RuntimeException e) {
-            log.warn("COM-SEC-01 회원 상태 캐시 갱신 실패 — 캐시는 TTL까지 이전 값일 수 있다: userId={}, status={}, cause={}",
-                    event.userId(), event.status(), e.getClass().getSimpleName());
+            log.warn("COM-SEC-01 회원 상태 캐시 무효화 실패 — 캐시는 TTL까지 이전 값일 수 있다: userId={}, cause={}",
+                    event.userId(), e.getClass().getSimpleName());
         }
     }
 }

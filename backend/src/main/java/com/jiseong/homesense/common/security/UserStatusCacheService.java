@@ -1,9 +1,12 @@
 package com.jiseong.homesense.common.security;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 
 import com.jiseong.homesense.common.config.JwtProperties;
@@ -18,6 +21,12 @@ import com.jiseong.homesense.user.entity.UserStatus;
  * Token 자체도 이미 만료라 안전하고, 그보다 짧으면 정상 사용자도 만료 전에 캐시미스로
  * 미인증 처리되는 조용한 회귀가 생긴다.
  *
+ * <p><b>세대(generation) 키 {@code user:status:gen:{userId}}(2026-12-08).</b> 상태 변경이 커밋되면 상태 키를 지우고 세대를 1 올린다
+ * ({@link #invalidate}). 캐시 미스 복구는 DB를 읽기 <i>전에</i> 세대를 읽어 두고, 쓰는 순간 세대가 그대로일 때만 쓴다
+ * ({@link #setIfAbsentAtGeneration}). 그래서 (1) 커밋 뒤 콜백이 커밋 순서와 다르게 도착해도 결과가 같고(지우기는 순서와 무관하다),
+ * (2) 커밋 전 DB를 읽은 복구가 커밋 뒤에 늦게 써도 세대가 바뀌어 거절된다. 콜백에 상태 값을 실어 쓰면 늦게 도착한 탈퇴 콜백이 그 뒤의
+ * 철회를 WITHDRAWN으로 되돌렸다(코드리뷰 P2).
+ *
  * <p>Repository를 직접 의존하지 않는다 — 이 클래스는 Redis 캐시 하나만 다루고, 계정 상태를 DB에서
  * 읽어 캐시에 써넣는 책임은 각 쓰기 지점(AuthService/UserService)에 있다(계층 원칙).
  */
@@ -25,6 +34,26 @@ import com.jiseong.homesense.user.entity.UserStatus;
 public class UserStatusCacheService {
 
     private static final String KEY_PREFIX = "user:status:";
+    private static final String GENERATION_KEY_PREFIX = "user:status:gen:";
+
+    /** 상태 키를 지우고 세대를 1 올린다(세대 키 TTL은 다시 건다). */
+    private static final RedisScript<Long> INVALIDATE_SCRIPT = new DefaultRedisScript<>("""
+            redis.call('DEL', KEYS[1])
+            local generation = redis.call('INCR', KEYS[2])
+            redis.call('PEXPIRE', KEYS[2], ARGV[1])
+            return generation
+            """, Long.class);
+
+    /** 세대가 기대값(없으면 빈 문자열)과 같을 때만 SET NX. 썼으면 1, 아니면 0. */
+    private static final RedisScript<Long> SET_IF_ABSENT_AT_GENERATION_SCRIPT = new DefaultRedisScript<>("""
+            if (redis.call('GET', KEYS[2]) or '') ~= ARGV[2] then
+              return 0
+            end
+            if redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3], 'NX') then
+              return 1
+            end
+            return 0
+            """, Long.class);
 
     private final StringRedisTemplate redisTemplate;
     private final Duration ttl;
@@ -35,38 +64,42 @@ public class UserStatusCacheService {
     }
 
     /**
-     * 무조건 덮어쓴다 — 호출자가 그 순간 DB의 최신 상태를 직접 확정한 경우에만 써야 한다
-     * ({@code UserService.withdraw()}처럼 같은 트랜잭션에서 방금 커밋한 상태를 그대로 반영하는
-     * 경우). 그렇지 않고 "예전에 읽어 둔 값을 뒤늦게 캐시에 채워 넣는" 경우라면 {@link #setIfAbsent}를
-     * 대신 쓰라 — {@link UserStatusResolver}가 이 구분을 정확히 그렇게 하고 있다.
+     * 무조건 덮어쓴다 — 탈퇴처럼 행 잠금을 쥔 트랜잭션 안에서 더 제한적인 상태를 커밋 전에 바로 반영할 때만 쓴다
+     * ({@code UserService.withdraw()} — Redis 실패면 탈퇴 전체가 롤백된다). 커밋 뒤 동기화는 {@link #invalidate}다.
      */
     public void setStatus(Long userId, UserStatus status) {
         redisTemplate.opsForValue().set(key(userId), status.name(), ttl);
     }
 
     /**
-     * 이미 값이 있으면 아무것도 하지 않는다(SETNX) — {@link UserStatusResolver}의 캐시미스 복구
-     * 전용이다. 그 복구용 DB 읽기는 언제 일어났는지 알 수 없는 "지연된 읽기"일 수 있어(GC 정지·
-     * 스레드 스케줄링 등), 그 사이 더 최신 이벤트(예: 탈퇴)가 이미 무조건 쓰기로 캐시를 채워
-     * 놓았다면 그 값을 절대 덮어써서는 안 된다 — {@code setStatus}(무조건 덮어쓰기)를 여기 쓰면
-     * 방금 고친 것과 같은 종류의 race가 이 지점에서 재발한다(코드리뷰 지적).
+     * 상태 변경이 커밋된 뒤 부른다 — 상태 키를 지우고 세대를 올린다. 다음 확인은 캐시 미스라 DB를 다시 읽고, 그 전에 DB를 읽은 복구는
+     * 세대가 달라 쓰지 못한다. 상태 값을 쓰지 않으므로 여러 변경의 콜백이 어떤 순서로 와도 같은 결과다.
      */
-    public boolean setIfAbsent(Long userId, UserStatus status) {
-        Boolean result = redisTemplate.opsForValue().setIfAbsent(key(userId), status.name(), ttl);
-        return Boolean.TRUE.equals(result);
+    public void invalidate(Long userId) {
+        redisTemplate.execute(INVALIDATE_SCRIPT, List.of(key(userId), generationKey(userId)), String.valueOf(ttl.toMillis()));
+    }
+
+    /** 지금 세대. 한 번도 무효화되지 않았거나 만료됐으면 null. 캐시 미스 복구가 DB를 읽기 전에 부른다. */
+    public String generation(Long userId) {
+        return redisTemplate.opsForValue().get(generationKey(userId));
     }
 
     /**
-     * 키를 지운다 — 다음 확인은 캐시 미스라 {@link UserStatusResolver}가 DB를 다시 읽는다. 더 허용적인 상태(ACTIVE)로 바뀌었을 때
-     * 값을 쓰는 대신 이것을 쓴다({@link UserStatusCacheListener}, 커밋 뒤에만).
+     * 세대가 {@code expectedGeneration}(DB를 읽기 전에 {@link #generation}으로 읽은 값)과 같고 상태 키가 없을 때만 쓴다 —
+     * {@link UserStatusResolver}의 캐시 미스 복구 전용. 세대가 바뀌었다면 그 사이 상태 변경이 커밋된 것이라 읽어 둔 DB 값이 낡았을 수
+     * 있다. 키가 이미 있으면(탈퇴의 커밋 전 쓰기 등) 덮어쓰지 않는다.
+     *
+     * @return 썼으면 true
      */
-    public void evict(Long userId) {
-        redisTemplate.delete(key(userId));
+    public boolean setIfAbsentAtGeneration(Long userId, UserStatus status, String expectedGeneration) {
+        Long written = redisTemplate.execute(SET_IF_ABSENT_AT_GENERATION_SCRIPT,
+                List.of(key(userId), generationKey(userId)),
+                status.name(), expectedGeneration == null ? "" : expectedGeneration, String.valueOf(ttl.toMillis()));
+        return written != null && written == 1L;
     }
 
     /**
-     * 캐시 미스는 empty로 표현한다 — 호출부(JwtAuthenticationFilter)는 이를 "상태를 알 수 없음"으로
-     * 보고 ACTIVE가 아닌 것과 동일하게(미인증) 처리한다.
+     * 캐시 미스는 empty로 표현한다 — 호출부({@link UserStatusResolver})가 DB에서 다시 읽는다.
      */
     public Optional<UserStatus> getStatus(Long userId) {
         String value = redisTemplate.opsForValue().get(key(userId));
@@ -75,5 +108,9 @@ public class UserStatusCacheService {
 
     private String key(Long userId) {
         return KEY_PREFIX + userId;
+    }
+
+    private String generationKey(Long userId) {
+        return GENERATION_KEY_PREFIX + userId;
     }
 }

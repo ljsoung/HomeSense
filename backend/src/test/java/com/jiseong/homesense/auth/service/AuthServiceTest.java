@@ -386,7 +386,7 @@ class AuthServiceTest {
         // 탈퇴 시 폐기된 기존 refresh_token은 되살리지 않는다 — 기존 토큰을 건드리는 호출이 없다.
         verify(refreshTokenRepository, never()).revokeAllByUserId(anyLong());
         // 탈퇴가 남긴 WITHDRAWN 캐시를 커밋 뒤 지우도록 이벤트를 낸다.
-        verify(eventPublisher).publishEvent(new UserStatusChangedEvent(1L, UserStatus.ACTIVE));
+        verify(eventPublisher).publishEvent(new UserStatusChangedEvent(1L));
     }
 
     @Test

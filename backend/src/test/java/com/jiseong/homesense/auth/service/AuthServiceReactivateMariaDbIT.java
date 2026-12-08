@@ -40,6 +40,10 @@ import com.jiseong.homesense.auth.exception.AccountNotActiveException;
 import com.jiseong.homesense.auth.exception.AccountNotWithdrawnException;
 import com.jiseong.homesense.auth.exception.ReactivationPeriodExpiredException;
 import com.jiseong.homesense.common.exception.InvalidCredentialsException;
+import com.jiseong.homesense.common.security.UserStatusCacheListener;
+import com.jiseong.homesense.common.security.UserStatusCacheService;
+import com.jiseong.homesense.common.security.UserStatusChangedEvent;
+import com.jiseong.homesense.user.entity.UserStatus;
 import com.jiseong.homesense.user.service.WithdrawalTestSeed;
 import com.jiseong.homesense.user.service.WithdrawnUserPurgeService;
 import com.jiseong.homesense.support.RedisContainerSupport;
@@ -103,6 +107,10 @@ class AuthServiceReactivateMariaDbIT extends RedisContainerSupport {
     private MockMvc mockMvc;
     @Autowired
     private StringRedisTemplate redis;
+    @Autowired
+    private UserStatusCacheListener statusCacheListener;
+    @Autowired
+    private UserStatusCacheService statusCache;
 
     private WithdrawalTestSeed seed;
     private String encodedPassword;
@@ -216,8 +224,9 @@ class AuthServiceReactivateMariaDbIT extends RedisContainerSupport {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"password\":\"" + PASSWORD + "\"}"))
                 .andExpect(status().isOk());
-        assertThat(redis.opsForValue().get("user:status:" + userId)).isEqualTo("WITHDRAWN");
+        // 탈퇴는 커밋 전에 WITHDRAWN을 쓰고 커밋 뒤 무효화한다 — 다음 요청이 DB(WITHDRAWN)를 읽어 다시 채운다.
         expectMe(oldToken, 401);
+        assertThat(redis.opsForValue().get("user:status:" + userId)).isEqualTo("WITHDRAWN");
 
         String response = mockMvc.perform(post("/api/auth/reactivate")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -226,12 +235,83 @@ class AuthServiceReactivateMariaDbIT extends RedisContainerSupport {
                 .andReturn().getResponse().getContentAsString();
         String newToken = JsonPath.read(response, "$.data.accessToken");
 
-        // 커밋 뒤 지워졌고, 다음 요청이 DB(ACTIVE)를 읽어 다시 채운다.
+        // 철회 커밋 뒤 무효화됐고, 다음 요청이 DB(ACTIVE)를 읽어 다시 채운다.
         assertThat(redis.hasKey("user:status:" + userId)).isFalse();
         expectMe(newToken, 200);
         assertThat(redis.opsForValue().get("user:status:" + userId)).isEqualTo("ACTIVE");
         // 다시 로그인해도 된다.
         expectMe(login("comeback@test.com"), 200);
+    }
+
+    /**
+     * 코드리뷰 P2(2026-12-08): 커밋 뒤 콜백은 커밋 순서대로 온다는 보장이 없다. 탈퇴 콜백이 철회의 콜백보다 늦게 와도 철회한 회원이
+     * 막히지 않아야 한다. 콜백이 WITHDRAWN을 다시 쓰던 처음 구현에서는 마지막 요청이 401이었다.
+     */
+    @Test
+    void 탈퇴의_커밋_뒤_콜백이_철회보다_늦게_와도_철회한_회원은_막히지_않는다() throws Exception {
+        long userId = seed.user("late@test.com", encodedPassword, "ACTIVE", null);
+        String oldToken = login("late@test.com");
+        withdraw(oldToken);
+        String newToken = reactivate("late@test.com");
+        expectMe(newToken, 200);
+
+        statusCacheListener.onStatusChanged(new UserStatusChangedEvent(userId)); // 늦게 도착한 탈퇴 콜백
+
+        expectMe(newToken, 200);
+        assertThat(redis.opsForValue().get("user:status:" + userId)).isEqualTo("ACTIVE");
+    }
+
+    /**
+     * 캐시 미스 복구가 철회 커밋 전에 DB(WITHDRAWN)를 읽고, 철회의 무효화가 끝난 뒤에야 쓰려는 경우 — 세대가 바뀌어 거절돼야 한다.
+     * 세대 확인을 빼고 SET NX만 하면 WITHDRAWN이 다시 써져 새 토큰이 막힌다(실제 Redis의 Lua 스크립트를 검증한다).
+     */
+    @Test
+    void 철회_전에_DB를_읽은_캐시_미스_복구는_철회_뒤에_쓰지_못한다() throws Exception {
+        long userId = seed.user("stale@test.com", encodedPassword, "ACTIVE", null);
+        withdraw(login("stale@test.com"));
+        redis.delete("user:status:" + userId); // 캐시 미스 상태(재시작 등)
+        String generationBeforeRead = statusCache.generation(userId); // 복구가 DB를 읽기 전에 읽은 세대 — 이때 DB는 WITHDRAWN
+
+        String newToken = reactivate("stale@test.com");
+        boolean written = statusCache.setIfAbsentAtGeneration(userId, UserStatus.WITHDRAWN, generationBeforeRead);
+
+        assertThat(written).isFalse();
+        assertThat(redis.hasKey("user:status:" + userId)).isFalse();
+        expectMe(newToken, 200);
+    }
+
+    @Test
+    void 세대가_같으면_비어_있는_키만_채우고_있는_값은_덮지_않는다() {
+        long userId = 999_001L;
+        redis.delete(java.util.List.of("user:status:" + userId, "user:status:gen:" + userId));
+
+        assertThat(statusCache.setIfAbsentAtGeneration(userId, UserStatus.ACTIVE, null)).isTrue();
+        assertThat(statusCache.setIfAbsentAtGeneration(userId, UserStatus.WITHDRAWN, null)).isFalse();
+        assertThat(redis.opsForValue().get("user:status:" + userId)).isEqualTo("ACTIVE");
+        assertThat(redis.getExpire("user:status:" + userId)).isPositive();
+
+        statusCache.invalidate(userId);
+        assertThat(redis.hasKey("user:status:" + userId)).isFalse();
+        assertThat(statusCache.generation(userId)).isEqualTo("1");
+        assertThat(redis.getExpire("user:status:gen:" + userId)).isPositive();
+        assertThat(statusCache.setIfAbsentAtGeneration(userId, UserStatus.ACTIVE, null)).isFalse(); // 세대가 바뀜
+        assertThat(statusCache.setIfAbsentAtGeneration(userId, UserStatus.ACTIVE, "1")).isTrue();
+    }
+
+    private void withdraw(String token) throws Exception {
+        mockMvc.perform(delete("/api/users/me").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"" + PASSWORD + "\"}"))
+                .andExpect(status().isOk());
+    }
+
+    private String reactivate(String email) throws Exception {
+        String response = mockMvc.perform(post("/api/auth/reactivate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(response, "$.data.accessToken");
     }
 
     private String login(String email) throws Exception {

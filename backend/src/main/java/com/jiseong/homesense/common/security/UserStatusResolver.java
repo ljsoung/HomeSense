@@ -35,6 +35,10 @@ import lombok.RequiredArgsConstructor;
  * 모양의 race다. "창이 좁으니 확률적으로 괜찮다"는 근거로 남겨두지 않고, SET-NX로 구조적으로
  * 막는다 — 이미 캐시에 값이 있다면(그게 무슨 값이든) 이 메서드는 절대 덮어쓰지 않으므로, 순서와
  * 무관하게 "더 먼저 명확히 확정된 값"이 항상 보존된다.
+ *
+ * <p><b>[2026-12-08] SET-NX에 세대 확인을 더했다.</b> 상태 변경이 커밋 뒤 캐시를 지우게 되면서(탈퇴 철회 — UserStatusCacheListener),
+ * SET-NX만으로는 "커밋 전에 DB를 읽고 지워진 뒤에 쓰는" 복구를 막지 못한다. DB를 읽기 전에 세대를 읽어 두고, 쓰는 순간 세대가 같을 때만
+ * 쓴다({@link UserStatusCacheService#setIfAbsentAtGeneration}). 이 요청 자신의 판단은 여전히 자신이 읽은 DB 값이다.
  */
 @Component
 @RequiredArgsConstructor
@@ -52,8 +56,10 @@ public class UserStatusResolver {
     }
 
     private Optional<UserStatus> refreshFromDatabase(Long userId) {
+        // 세대는 DB를 읽기 전에 읽는다 — 읽은 뒤 커밋된 상태 변경이 있으면 세대가 바뀌어 아래 쓰기가 거절된다.
+        String generation = userStatusCacheService.generation(userId);
         Optional<UserStatus> status = userRepository.findById(userId).map(User::getStatus);
-        status.ifPresent(s -> userStatusCacheService.setIfAbsent(userId, s));
+        status.ifPresent(s -> userStatusCacheService.setIfAbsentAtGeneration(userId, s, generation));
         return status;
     }
 }

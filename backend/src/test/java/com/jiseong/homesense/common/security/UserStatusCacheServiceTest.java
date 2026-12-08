@@ -44,25 +44,7 @@ class UserStatusCacheServiceTest {
         verify(valueOperations).set("user:status:1", "ACTIVE", Duration.ofMillis(1_800_000L));
     }
 
-    @Test
-    void setIfAbsent는_키가_없으면_저장하고_true를_반환한다() {
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent("user:status:1", "ACTIVE", Duration.ofMillis(1_800_000L))).thenReturn(true);
 
-        boolean written = service.setIfAbsent(1L, UserStatus.ACTIVE);
-
-        assertThat(written).isTrue();
-    }
-
-    @Test
-    void setIfAbsent는_키가_이미_있으면_덮어쓰지_않고_false를_반환한다() {
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent("user:status:1", "ACTIVE", Duration.ofMillis(1_800_000L))).thenReturn(false);
-
-        boolean written = service.setIfAbsent(1L, UserStatus.ACTIVE);
-
-        assertThat(written).isFalse();
-    }
 
     @Test
     void getStatus는_캐시에_값이_있으면_UserStatus로_역직렬화해_반환한다() {
@@ -85,9 +67,10 @@ class UserStatusCacheServiceTest {
     }
 
     @Test
-    void evict는_user_status_접두어_키를_지운다() {
-        service.evict(1L);
+    void generation은_세대_키를_읽는다() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get("user:status:gen:1")).thenReturn("3");
 
-        verify(redisTemplate).delete("user:status:1");
+        assertThat(service.generation(1L)).isEqualTo("3");
     }
 }

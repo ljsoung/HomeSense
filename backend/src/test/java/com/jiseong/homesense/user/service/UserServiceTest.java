@@ -253,8 +253,8 @@ class UserServiceTest {
         assertThat(user.getWithdrawnAt()).isEqualTo(NOW);
         verify(refreshTokenRepository).revokeAllByUserId(eq(1L));
         verify(userStatusCacheService).setStatus(1L, UserStatus.WITHDRAWN);
-        // 커밋 뒤 한 번 더 쓰도록 이벤트를 낸다(같은 회원의 철회가 캐시를 지우는 경우 대비).
-        verify(eventPublisher).publishEvent(new UserStatusChangedEvent(1L, UserStatus.WITHDRAWN));
+        // 커밋 뒤 캐시를 무효화하도록 이벤트를 낸다.
+        verify(eventPublisher).publishEvent(new UserStatusChangedEvent(1L));
         // 성공해도 카운터를 지우지 않는다 — 잠금은 TTL로만 풀린다.
         verify(passwordConfirmAttemptService).tryAcquire(1L);
         verifyNoMoreInteractions(passwordConfirmAttemptService);

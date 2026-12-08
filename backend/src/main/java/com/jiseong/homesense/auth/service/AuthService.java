@@ -135,7 +135,7 @@ public class AuthService {
         if (userRepository.reactivateIfWithinGrace(user.getUserId(), threshold, now) == 0) {
             throw new ReactivationPeriodExpiredException();
         }
-        eventPublisher.publishEvent(new UserStatusChangedEvent(user.getUserId(), UserStatus.ACTIVE));
+        eventPublisher.publishEvent(new UserStatusChangedEvent(user.getUserId()));
 
         // 벌크 UPDATE가 영속성 컨텍스트를 비웠으므로(clearAutomatically) 갱신된 행을 다시 읽는다.
         User reactivated = userRepository.findById(user.getUserId()).orElseThrow(ReactivationPeriodExpiredException::new);
