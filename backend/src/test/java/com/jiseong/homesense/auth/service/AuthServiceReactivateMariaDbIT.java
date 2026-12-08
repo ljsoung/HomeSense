@@ -2,6 +2,10 @@ package com.jiseong.homesense.auth.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -13,16 +17,22 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.MariaDBContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+
+import com.jayway.jsonpath.JsonPath;
 
 import com.jiseong.homesense.auth.dto.LoginResponse;
 import com.jiseong.homesense.auth.dto.ReactivateCommand;
@@ -44,6 +54,7 @@ import com.jiseong.homesense.support.RedisContainerSupport;
  * <p>로그인 시도 예약({@link LoginAttemptService})은 실제 Testcontainers Redis를 쓴다({@link RedisContainerSupport}).
  */
 @SpringBootTest
+@AutoConfigureMockMvc
 @Testcontainers
 @Tag("integration")
 class AuthServiceReactivateMariaDbIT extends RedisContainerSupport {
@@ -88,6 +99,10 @@ class AuthServiceReactivateMariaDbIT extends RedisContainerSupport {
     private PasswordEncoder passwordEncoder;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private MockMvc mockMvc;
+    @Autowired
+    private StringRedisTemplate redis;
 
     private WithdrawalTestSeed seed;
     private String encodedPassword;
@@ -185,5 +200,51 @@ class AuthServiceReactivateMariaDbIT extends RedisContainerSupport {
         assertThatThrownBy(() -> authService.login(new com.jiseong.homesense.auth.dto.LoginCommand("withdrawn@test.com", PASSWORD)))
                 .isInstanceOfSatisfying(AccountNotActiveException.class,
                         e -> assertThat(e.errorCode()).isEqualTo("ACCOUNT_WITHDRAWN"));
+    }
+
+    /**
+     * 탈퇴 직후(user:status TTL 30분 안) 철회하면 탈퇴가 남긴 WITHDRAWN 캐시 때문에 새 토큰까지 막혔다. 실제 필터 체인과 Redis로
+     * 탈퇴 → 철회 → 인증 요청을 이어 확인한다. 철회가 캐시 삭제 이벤트를 내지 않으면 실패한다(변형 검증).
+     */
+    @Test
+    void 탈퇴_직후_철회하면_새_토큰으로_인증_API를_바로_쓸_수_있다() throws Exception {
+        long userId = seed.user("comeback@test.com", encodedPassword, "ACTIVE", null);
+        String oldToken = login("comeback@test.com");
+        expectMe(oldToken, 200);
+
+        mockMvc.perform(delete("/api/users/me").header("Authorization", "Bearer " + oldToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"" + PASSWORD + "\"}"))
+                .andExpect(status().isOk());
+        assertThat(redis.opsForValue().get("user:status:" + userId)).isEqualTo("WITHDRAWN");
+        expectMe(oldToken, 401);
+
+        String response = mockMvc.perform(post("/api/auth/reactivate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"comeback@test.com\",\"password\":\"" + PASSWORD + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String newToken = JsonPath.read(response, "$.data.accessToken");
+
+        // 커밋 뒤 지워졌고, 다음 요청이 DB(ACTIVE)를 읽어 다시 채운다.
+        assertThat(redis.hasKey("user:status:" + userId)).isFalse();
+        expectMe(newToken, 200);
+        assertThat(redis.opsForValue().get("user:status:" + userId)).isEqualTo("ACTIVE");
+        // 다시 로그인해도 된다.
+        expectMe(login("comeback@test.com"), 200);
+    }
+
+    private String login(String email) throws Exception {
+        String response = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(response, "$.data.accessToken");
+    }
+
+    private void expectMe(String token, int expectedStatus) throws Exception {
+        mockMvc.perform(get("/api/users/me").header("Authorization", "Bearer " + token))
+                .andExpect(status().is(expectedStatus));
     }
 }

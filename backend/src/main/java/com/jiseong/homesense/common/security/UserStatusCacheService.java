@@ -57,6 +57,14 @@ public class UserStatusCacheService {
     }
 
     /**
+     * 키를 지운다 — 다음 확인은 캐시 미스라 {@link UserStatusResolver}가 DB를 다시 읽는다. 더 허용적인 상태(ACTIVE)로 바뀌었을 때
+     * 값을 쓰는 대신 이것을 쓴다({@link UserStatusCacheListener}, 커밋 뒤에만).
+     */
+    public void evict(Long userId) {
+        redisTemplate.delete(key(userId));
+    }
+
+    /**
      * 캐시 미스는 empty로 표현한다 — 호출부(JwtAuthenticationFilter)는 이를 "상태를 알 수 없음"으로
      * 보고 ACTIVE가 아닌 것과 동일하게(미인증) 처리한다.
      */

@@ -3,6 +3,7 @@ package com.jiseong.homesense.auth.service;
 import java.time.Duration;
 import java.time.LocalDateTime;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -28,6 +29,7 @@ import com.jiseong.homesense.auth.repository.RefreshTokenRepository;
 import com.jiseong.homesense.common.config.JwtProperties;
 import com.jiseong.homesense.common.exception.InvalidCredentialsException;
 import com.jiseong.homesense.common.security.JwtTokenProvider;
+import com.jiseong.homesense.common.security.UserStatusChangedEvent;
 import com.jiseong.homesense.user.entity.User;
 import com.jiseong.homesense.user.entity.UserStatus;
 import com.jiseong.homesense.user.repository.UserRepository;
@@ -61,6 +63,7 @@ public class AuthService {
     private final PasswordResetNotifier passwordResetNotifier;
     private final UserSessionRevoker userSessionRevoker;
     private final DummyPasswordHash dummyPasswordHash;
+    private final ApplicationEventPublisher eventPublisher;
 
     public SignupResponse signup(SignupCommand cmd) {
         if (userRepository.existsByEmail(cmd.email())) {
@@ -112,6 +115,9 @@ public class AuthService {
      * 불가), WITHDRAWN → 계속. 마지막은 조건부 UPDATE의 affected rows로 판정한다 — 0이면 유예기간이 지났거나 그 사이
      * 자동 파기(BAT-USR-01)가 먼저 처리한 것이라 410이다(분산락 없이 DB가 경합을 직렬화한다). 탈퇴 시 폐기된
      * refresh_token은 되살리지 않고 새 토큰을 발급한다.
+     *
+     * <p>탈퇴가 남긴 {@code user:status} WITHDRAWN 캐시는 커밋 뒤에 지운다({@link UserStatusChangedEvent} →
+     * UserStatusCacheListener). 지우지 않으면 탈퇴 후 캐시 TTL(최대 30분) 안에 철회한 회원은 새 토큰으로도 인증 API가 막혔다.
      */
     public LoginResponse reactivate(ReactivateCommand cmd) {
         User user = authenticate(cmd.email(), cmd.password());
@@ -129,6 +135,7 @@ public class AuthService {
         if (userRepository.reactivateIfWithinGrace(user.getUserId(), threshold, now) == 0) {
             throw new ReactivationPeriodExpiredException();
         }
+        eventPublisher.publishEvent(new UserStatusChangedEvent(user.getUserId(), UserStatus.ACTIVE));
 
         // 벌크 UPDATE가 영속성 컨텍스트를 비웠으므로(clearAutomatically) 갱신된 행을 다시 읽는다.
         User reactivated = userRepository.findById(user.getUserId()).orElseThrow(ReactivationPeriodExpiredException::new);

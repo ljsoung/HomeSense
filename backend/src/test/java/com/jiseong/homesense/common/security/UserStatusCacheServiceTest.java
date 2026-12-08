@@ -83,4 +83,11 @@ class UserStatusCacheServiceTest {
 
         assertThat(status).isEmpty();
     }
+
+    @Test
+    void evict는_user_status_접두어_키를_지운다() {
+        service.evict(1L);
+
+        verify(redisTemplate).delete("user:status:1");
+    }
 }

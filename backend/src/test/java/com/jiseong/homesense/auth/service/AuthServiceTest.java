@@ -23,6 +23,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -47,6 +48,7 @@ import com.jiseong.homesense.common.config.JwtProperties;
 import com.jiseong.homesense.common.config.WithdrawalProperties;
 import com.jiseong.homesense.common.exception.InvalidCredentialsException;
 import com.jiseong.homesense.common.security.AccessTokenEpochService;
+import com.jiseong.homesense.common.security.UserStatusChangedEvent;
 import com.jiseong.homesense.common.security.JwtTokenProvider;
 import com.jiseong.homesense.user.entity.User;
 import com.jiseong.homesense.user.entity.UserStatus;
@@ -56,6 +58,8 @@ import com.jiseong.homesense.user.service.WithdrawalPolicy;
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
 
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
     @Mock
     private UserRepository userRepository;
     @Mock
@@ -95,7 +99,7 @@ class AuthServiceTest {
         authService = new AuthService(userRepository, refreshTokenRepository, passwordEncoder,
                 jwtTokenProvider, jwtProperties, refreshTokenHasher, loginAttemptService, withdrawalPolicy,
                 refreshTokenRotator, refreshTokenReuseHandler, passwordResetTokenService, passwordResetNotifier,
-                new UserSessionRevoker(refreshTokenRepository, accessTokenEpochService), dummyPasswordHash);
+                new UserSessionRevoker(refreshTokenRepository, accessTokenEpochService), dummyPasswordHash, eventPublisher);
     }
 
     @Test
@@ -381,6 +385,8 @@ class AuthServiceTest {
         verify(refreshTokenRepository).save(any(RefreshToken.class)); // 새 토큰 발급
         // 탈퇴 시 폐기된 기존 refresh_token은 되살리지 않는다 — 기존 토큰을 건드리는 호출이 없다.
         verify(refreshTokenRepository, never()).revokeAllByUserId(anyLong());
+        // 탈퇴가 남긴 WITHDRAWN 캐시를 커밋 뒤 지우도록 이벤트를 낸다.
+        verify(eventPublisher).publishEvent(new UserStatusChangedEvent(1L, UserStatus.ACTIVE));
     }
 
     @Test
@@ -472,6 +478,7 @@ class AuthServiceTest {
         verify(jwtTokenProvider, never()).createAccessToken(any(), anyString());
         verify(refreshTokenRepository, never()).save(any());
         verify(loginAttemptService, never()).release(anyString());
+        verify(eventPublisher, never()).publishEvent(any());
     }
 
     // --- requestPasswordReset (AUTH-03 1단계) ---

@@ -1,5 +1,6 @@
 package com.jiseong.homesense.user.service;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -7,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.jiseong.homesense.auth.repository.RefreshTokenRepository;
 import com.jiseong.homesense.auth.service.UserSessionRevoker;
 import com.jiseong.homesense.common.security.UserStatusCacheService;
+import com.jiseong.homesense.common.security.UserStatusChangedEvent;
 import com.jiseong.homesense.user.dto.UpdateUserCommand;
 import com.jiseong.homesense.user.dto.UserResponse;
 import com.jiseong.homesense.user.dto.WithdrawCommand;
@@ -37,6 +39,7 @@ public class UserService {
     private final UserStatusCacheService userStatusCacheService;
     private final PasswordConfirmAttemptService passwordConfirmAttemptService;
     private final UserSessionRevoker userSessionRevoker;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Transactional(readOnly = true)
     public UserResponse getUser(Long userId) {
@@ -88,6 +91,9 @@ public class UserService {
         user.withdraw(withdrawalPolicy.now());
         refreshTokenRepository.revokeAllByUserId(userId);
         userStatusCacheService.setStatus(userId, UserStatus.WITHDRAWN);
+        // 커밋 뒤 한 번 더 쓴다 — 같은 회원의 탈퇴 철회가 커밋 뒤 캐시를 지우므로(UserStatusCacheListener), 겹치면 위 쓰기가
+        // 지워지고 이 탈퇴의 커밋 전 DB(ACTIVE)를 읽은 요청이 ACTIVE를 채울 수 있다.
+        eventPublisher.publishEvent(new UserStatusChangedEvent(userId, UserStatus.WITHDRAWN));
     }
 
     /**
