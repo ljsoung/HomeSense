@@ -20,12 +20,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import com.jiseong.homesense.auth.repository.RefreshTokenRepository;
 import com.jiseong.homesense.auth.service.UserSessionRevoker;
 import com.jiseong.homesense.common.config.WithdrawalProperties;
 import com.jiseong.homesense.common.security.UserStatusCacheService;
+import com.jiseong.homesense.common.security.UserStatusChangedEvent;
 import com.jiseong.homesense.user.dto.UpdateUserCommand;
 import com.jiseong.homesense.user.dto.UserResponse;
 import com.jiseong.homesense.user.dto.WithdrawCommand;
@@ -51,6 +53,8 @@ class UserServiceTest {
     private PasswordConfirmAttemptService passwordConfirmAttemptService;
     @Mock
     private UserSessionRevoker userSessionRevoker;
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 9, 21, 12, 0, 0);
@@ -63,7 +67,7 @@ class UserServiceTest {
         WithdrawalPolicy withdrawalPolicy = new WithdrawalPolicy(fixedClock,
                 new WithdrawalProperties(7, new WithdrawalProperties.Purge(true, "0 0 5 * * *")));
         userService = new UserService(userRepository, refreshTokenRepository, passwordEncoder, withdrawalPolicy,
-                userStatusCacheService, passwordConfirmAttemptService, userSessionRevoker);
+                userStatusCacheService, passwordConfirmAttemptService, userSessionRevoker, eventPublisher);
     }
 
     @Test
@@ -249,6 +253,8 @@ class UserServiceTest {
         assertThat(user.getWithdrawnAt()).isEqualTo(NOW);
         verify(refreshTokenRepository).revokeAllByUserId(eq(1L));
         verify(userStatusCacheService).setStatus(1L, UserStatus.WITHDRAWN);
+        // 커밋 뒤 캐시를 무효화하도록 이벤트를 낸다.
+        verify(eventPublisher).publishEvent(new UserStatusChangedEvent(1L));
         // 성공해도 카운터를 지우지 않는다 — 잠금은 TTL로만 풀린다.
         verify(passwordConfirmAttemptService).tryAcquire(1L);
         verifyNoMoreInteractions(passwordConfirmAttemptService);

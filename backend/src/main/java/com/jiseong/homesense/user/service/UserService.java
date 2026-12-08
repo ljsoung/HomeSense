@@ -1,5 +1,6 @@
 package com.jiseong.homesense.user.service;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -7,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.jiseong.homesense.auth.repository.RefreshTokenRepository;
 import com.jiseong.homesense.auth.service.UserSessionRevoker;
 import com.jiseong.homesense.common.security.UserStatusCacheService;
+import com.jiseong.homesense.common.security.UserStatusChangedEvent;
 import com.jiseong.homesense.user.dto.UpdateUserCommand;
 import com.jiseong.homesense.user.dto.UserResponse;
 import com.jiseong.homesense.user.dto.WithdrawCommand;
@@ -37,6 +39,7 @@ public class UserService {
     private final UserStatusCacheService userStatusCacheService;
     private final PasswordConfirmAttemptService passwordConfirmAttemptService;
     private final UserSessionRevoker userSessionRevoker;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Transactional(readOnly = true)
     public UserResponse getUser(Long userId) {
@@ -88,6 +91,9 @@ public class UserService {
         user.withdraw(withdrawalPolicy.now());
         refreshTokenRepository.revokeAllByUserId(userId);
         userStatusCacheService.setStatus(userId, UserStatus.WITHDRAWN);
+        // 커밋 뒤 무효화한다(UserStatusCacheListener) — 같은 회원의 철회 콜백이 위 쓰기를 지운 뒤 이 탈퇴의 커밋 전 DB(ACTIVE)를 읽은
+        // 요청이 ACTIVE를 채웠을 수 있다. 무효화가 그 값을 지우고 세대를 올려 늦은 복구 쓰기도 막는다. 값을 다시 쓰지 않는 이유는 리스너 참고.
+        eventPublisher.publishEvent(new UserStatusChangedEvent(userId));
     }
 
     /**
